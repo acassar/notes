@@ -1,0 +1,96 @@
+import type { VaultHeader } from '@/crypto/vault'
+import { DamagedDataError } from '@/crypto/vault'
+import type { Item } from '@/model/items'
+import { mergeItems } from '@/model/merge'
+import { RemoteChangedError, type RemoteVersion, type SyncProvider } from './provider'
+import { decodeVault, encodeVault, readHeader } from './vaultFile'
+
+/** Ce que le moteur a besoin de savoir du coffre ouvert sur cet appareil. */
+export interface LocalVault {
+  key: CryptoKey
+  header(): VaultHeader
+  /** L'état à l'instant, frappes en cours comprises. */
+  items(): ReadonlyMap<string, Item>
+  /** Augmente à chaque modification faite ici. */
+  revision(): number
+  applyRemote(items: Item[]): void
+  adoptHeader(header: VaultHeader): void
+}
+
+export class OtherVaultError extends Error {}
+
+const MAX_ATTEMPTS = 5
+
+/** Fait converger un coffre local et un coffre distant. */
+export class SyncEngine {
+  private known: { version: RemoteVersion; revision: number } | null = null
+
+  constructor(
+    private readonly provider: SyncProvider,
+    private readonly local: LocalVault,
+    /** Vrai dès qu'un coffre a été vu à cet endroit : un vide y est alors une anomalie. */
+    private established: boolean,
+  ) {}
+
+  /**
+   * `full` relit tout, même si rien ne semble avoir bougé. `repair` remplace un contenu abîmé par
+   * celui de cet appareil ; les autres y rajouteront ce qu'ils ont de plus à leur tour.
+   */
+  async sync({ full = false, repair = false } = {}): Promise<void> {
+    if (full || repair) this.known = null
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        await this.once(repair)
+        this.established = true
+        return
+      } catch (error) {
+        if (!(error instanceof RemoteChangedError)) throw error
+        this.known = null
+      }
+    }
+    throw new RemoteChangedError()
+  }
+
+  private async once(repair: boolean) {
+    const remote = await this.provider.read(this.known?.version)
+    let expected: RemoteVersion | null = null
+
+    if (remote.status === 'empty') {
+      if (this.established && !repair) throw new DamagedDataError()
+    } else if (remote.status === 'unchanged') {
+      if (this.known!.revision === this.local.revision()) return
+      expected = this.known!.version
+    } else {
+      expected = remote.version
+      const remoteIsBehind = await this.absorb(remote.bytes, repair)
+      if (!remoteIsBehind) {
+        this.known = { version: remote.version, revision: this.local.revision() }
+        return
+      }
+    }
+
+    // La révision est notée avant l'écriture : ce qui est tapé pendant partira au tour suivant.
+    const revision = this.local.revision()
+    const items = [...this.local.items().values()]
+    const bytes = await encodeVault(this.local.key, { header: this.local.header(), items })
+    this.known = { version: await this.provider.write(bytes, expected), revision }
+  }
+
+  /** Fusionne le contenu distant ici ; dit s'il lui manque quelque chose. */
+  private async absorb(bytes: Parameters<typeof decodeVault>[1], repair: boolean) {
+    let remote
+    try {
+      if (readHeader(bytes).vaultId !== this.local.header().vaultId) throw new OtherVaultError()
+      remote = await decodeVault(this.local.key, bytes)
+    } catch (error) {
+      if (repair && !(error instanceof OtherVaultError)) return true
+      throw error
+    }
+    // À partir d'ici, plus d'attente : rien ne peut être tapé entre la fusion et l'application.
+    const { changed, remoteIsBehind } = mergeItems(this.local.items(), remote.items)
+    if (changed.length) this.local.applyRemote(changed)
+    const ours = this.local.header().updatedAt
+    if (remote.header.updatedAt > ours) this.local.adoptHeader(remote.header)
+    return remoteIsBehind || remote.header.updatedAt < ours
+  }
+}

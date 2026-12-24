@@ -1,0 +1,129 @@
+.prose {
+  outline: none;
+  overflow-wrap: anywhere;
+}
+.prose > * + * {
+  margin-top: 0.75em;
+}
+.prose h1,
+.prose h2,
+.prose h3 {
+  margin-top: 1.4em;
+}
+.prose h1 {
+  font-size: 1.5rem;
+}
+.prose h2 {
+  font-size: 1.25rem;
+}
+.prose h3 {
+  font-size: 1.08rem;
+}
+.prose > :first-child {
+  margin-top: 0;
+}
+.prose ul,
+.prose ol {
+  padding-left: 1.4em;
+  margin-bottom: 0;
+}
+.prose li > p {
+  margin: 0.15em 0;
+}
+.prose ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+}
+.prose li[data-checked] {
+  display: flex;
+  gap: 10px;
+}
+.prose li[data-checked] > div {
+  flex: 1;
+  min-width: 0;
+}
+.prose li[data-checked] input {
+  width: 19px;
+  height: 19px;
+  margin: 5px 0 0;
+  accent-color: var(--accent);
+}
+.prose li[data-checked='true'] > div > p {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.prose a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+.prose blockquote {
+  margin-inline: 0;
+  padding-left: 16px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+.prose code {
+  font: 0.9em var(--mono);
+  padding: 0.1em 0.3em;
+  border-radius: 5px;
+  background: var(--sunken);
+}
+.prose pre {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--sunken);
+  overflow-x: auto;
+}
+.prose pre code {
+  padding: 0;
+  background: none;
+}
+.prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin-block: 1.5em;
+}
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+.prose .ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.prose .missing-picture {
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+.prose .tableWrapper {
+  overflow-x: auto;
+}
+.prose table {
+  border-collapse: collapse;
+  min-width: 60%;
+}
+.prose th,
+.prose td {
+  min-width: 90px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.prose th {
+  background: var(--sunken);
+}
+.prose .selectedCell {
+  background: var(--accent-soft);
+}
+.prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}

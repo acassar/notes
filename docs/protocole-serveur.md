@@ -1,0 +1,58 @@
+# Protocole du serveur de synchro
+
+Le serveur range un seul bloc d'octets chiffré par coffre, sans rien pouvoir y lire. La fusion des
+notes se fait dans l'app. Il a donc une seule responsabilité : ne jamais remplacer une version que
+l'appareil n'a pas vue.
+
+L'adresse complète est libre (par exemple `https://notes.exemple.fr/api/coffre`) : c'est celle qu'on
+saisit dans l'app. Un serveur minimal qui marche est dans [`e2e/server.ts`](../e2e/server.ts).
+
+## Requêtes
+
+Toutes portent `Authorization: Bearer <jeton>`. Un jeton inconnu reçoit `401`.
+
+### `GET`, lire le coffre
+
+| Cas                                  | Réponse                          |
+| ------------------------------------ | -------------------------------- |
+| Pas encore de coffre                 | `404`                            |
+| `If-None-Match` égal à l'ETag actuel | `304`                            |
+| Sinon                                | `200`, l'en-tête `ETag`, le bloc |
+
+### `PUT`, remplacer le coffre
+
+Le corps est le bloc (`application/octet-stream`). L'app envoie toujours une condition :
+
+| Condition          | Accepter si                           |
+| ------------------ | ------------------------------------- |
+| `If-None-Match: *` | aucun coffre n'existe                 |
+| `If-Match: <ETag>` | l'ETag actuel est exactement celui-là |
+
+- Accepté : `200` ou `204`, avec le nouvel `ETag`.
+- Refusé : `412`, sans rien écrire. L'app relit, fusionne et recommence.
+- Trop gros : `413`.
+
+La vérification et l'écriture doivent être **atomiques** (transaction, ou verrou) : c'est ce qui
+empêche deux appareils de s'écraser. L'ETag doit être fort, par exemple le SHA-256 du bloc entre
+guillemets. Attention aux proxys qui compressent : ils peuvent l'affaiblir en `W/"…"`.
+
+## CORS
+
+Nécessaire si le serveur n'est pas à la même origine que l'app, y compris sur les réponses d'erreur :
+
+```
+Access-Control-Allow-Origin: https://<adresse de l'app>
+Access-Control-Allow-Methods: GET, PUT
+Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, If-None-Match
+Access-Control-Expose-Headers: ETag
+```
+
+La requête préliminaire `OPTIONS` arrive sans jeton et doit répondre `204`. Le serveur doit être en
+HTTPS : le navigateur bloque une adresse `http://` appelée depuis une page en HTTPS.
+
+## Conseils
+
+- Garder les dernières versions du bloc : c'est une sauvegarde gratuite.
+- Prévoir au moins 50 Mo par requête, les images voyagent dans le coffre.
+- Si le coffre devient trop gros pour être renvoyé en entier, la suite logique est un bloc par note.
+  Il suffira d'un autre `SyncProvider` (`src/sync/provider.ts`).

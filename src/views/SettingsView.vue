@@ -1,0 +1,399 @@
+<script setup lang="ts">
+import { computed, ref, useTemplateRef } from 'vue'
+import { ArrowLeft } from '@lucide/vue'
+import NewPassphrase from '@/components/NewPassphrase.vue'
+import ServerForm from '@/components/ServerForm.vue'
+import { askText, confirmAction } from '@/composables/useDialogs'
+import { showToast } from '@/composables/useToast'
+import { unlockVault, WrongSecretError } from '@/crypto/vault'
+import { markdownToNote, notesToZip } from '@/editor/markdown'
+import { usePreferencesStore } from '@/stores/preferences'
+import { explainSyncError, useSyncStore } from '@/stores/sync'
+import { useVaultStore } from '@/stores/vault'
+import { canPickFiles, pickFile } from '@/sync/fileProvider'
+import type { ServerSettings } from '@/sync/serverProvider'
+import { decodeVault, encodeVault, readHeader } from '@/sync/vaultFile'
+import { download, today } from '@/utils/download'
+import { fullDate, plural } from '@/utils/format'
+
+const vault = useVaultStore()
+const sync = useSyncStore()
+const { values: preferences } = usePreferencesStore()
+
+const busy = ref(false)
+const problem = ref('')
+const choosingServer = ref(false)
+
+async function attempt(work: () => Promise<void>) {
+  busy.value = true
+  problem.value = ''
+  try {
+    await work()
+  } catch (error) {
+    problem.value = explainSyncError(error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+// --- Synchro -----------------------------------------------------------------------------------
+
+const state = computed(() => {
+  if (sync.status === 'syncing') return 'Synchro en cours…'
+  if (sync.status === 'ok' && sync.lastSync)
+    return `Tout est à jour. Dernière synchro : ${fullDate(sync.lastSync)}.`
+  return sync.message
+})
+
+const connectFile = (mode: 'create' | 'open') =>
+  attempt(async () => {
+    const handle = await pickFile(mode)
+    if (!handle) return
+    if (await sync.connectFile(handle)) showToast('Synchro branchée.')
+    else problem.value = sync.message || "L'accès au fichier a été refusé."
+  })
+
+const connectServer = (settings: ServerSettings) =>
+  attempt(async () => {
+    if (await sync.connectServer(settings)) {
+      choosingServer.value = false
+      showToast('Synchro branchée.')
+    } else problem.value = sync.message
+  })
+
+async function repair() {
+  const sure = await confirmAction({
+    title: 'Réécrire le coffre distant ?',
+    message:
+      'Il sera remplacé par les notes de cet appareil. Tes autres appareils y remettront ensuite ce qui leur est propre.',
+    action: 'Réécrire',
+  })
+  if (sure) await sync.run({ repair: true })
+}
+
+// --- Sauvegardes --------------------------------------------------------------------------------
+
+const backupPicker = useTemplateRef('backupPicker')
+const markdownPicker = useTemplateRef('markdownPicker')
+
+const exportVault = () =>
+  attempt(async () => {
+    const bytes = await encodeVault(vault.local().key, vault.content())
+    download(`notes-${today()}.coffre`, bytes, 'application/octet-stream')
+  })
+
+function exportMarkdown() {
+  vault.flushEditors()
+  const zip = notesToZip(vault.notes, vault.notebook, vault.picture)
+  download(`notes-${today()}.zip`, zip, 'application/zip')
+}
+
+function pickedFiles(event: Event): File[] {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  return files
+}
+
+function importVault(event: Event) {
+  const [file] = pickedFiles(event)
+  if (!file) return
+  return attempt(async () => {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const header = readHeader(bytes)
+    let { key } = vault.local()
+    if (header.vaultId !== vault.header!.vaultId) {
+      const passphrase = await askText({
+        title: 'Un autre coffre',
+        message: 'Ses notes seront ajoutées aux tiennes.',
+        label: 'Phrase secrète de ce coffre',
+        action: 'Importer',
+        type: 'password',
+      })
+      if (!passphrase) return
+      try {
+        key = await unlockVault(header, passphrase)
+      } catch (error) {
+        if (!(error instanceof WrongSecretError)) throw error
+        problem.value = "Ce n'est pas la bonne phrase secrète."
+        return
+      }
+    }
+    const count = vault.importItems((await decodeVault(key, bytes)).items)
+    showToast(count ? `Notes ajoutées ou mises à jour : ${count}.` : 'Tout y était déjà.')
+  })
+}
+
+async function importMarkdown(event: Event) {
+  const files = pickedFiles(event)
+  for (const file of files) vault.addNote(markdownToNote(file.name, await file.text()))
+  if (files.length)
+    showToast(`${plural(files.length, 'note')} ajoutée${files.length > 1 ? 's' : ''}.`)
+}
+
+// --- Sécurité -----------------------------------------------------------------------------------
+
+const currentPassphrase = ref('')
+const passphraseProblem = ref('')
+
+async function changePassphrase(next: string) {
+  busy.value = true
+  passphraseProblem.value = ''
+  try {
+    await vault.changePassphrase(currentPassphrase.value, next)
+    currentPassphrase.value = ''
+    showToast('Phrase secrète changée.')
+  } catch (error) {
+    if (!(error instanceof WrongSecretError)) throw error
+    passphraseProblem.value = "La phrase actuelle n'est pas la bonne."
+  } finally {
+    busy.value = false
+  }
+}
+
+async function erase() {
+  const sure = await confirmAction({
+    title: 'Effacer les notes de cet appareil ?',
+    message:
+      sync.kind === null
+        ? "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
+        : 'Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ta phrase secrète.',
+    action: 'Tout effacer ici',
+    danger: true,
+  })
+  if (sure) await vault.erase()
+}
+</script>
+
+<template>
+  <main>
+    <header>
+      <RouterLink to="/notes" class="icon-button" aria-label="Retour aux notes">
+        <ArrowLeft :size="21" />
+      </RouterLink>
+      <h1>Réglages</h1>
+    </header>
+
+    <section>
+      <h2>Synchro</h2>
+      <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
+
+      <template v-if="sync.kind && !busy">
+        <p>
+          {{ sync.kind === 'file' ? 'Fichier chiffré' : 'Serveur' }} :
+          <strong>{{ sync.place }}</strong>
+        </p>
+        <p :class="{ problem: sync.status === 'error' || sync.status === 'damaged' }" role="status">
+          {{ state }}
+        </p>
+        <div class="actions">
+          <button
+            v-if="sync.status === 'permission'"
+            class="button primary"
+            @click="sync.reconnect()"
+          >
+            Redonner l'accès
+          </button>
+          <button v-else-if="sync.status === 'damaged'" class="button primary" @click="repair">
+            Réécrire depuis cet appareil
+          </button>
+          <button
+            v-else
+            class="button"
+            :disabled="sync.status === 'syncing'"
+            @click="sync.run({ full: true })"
+          >
+            Synchroniser maintenant
+          </button>
+          <button class="button" @click="sync.disconnect()">Débrancher</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <p>Tes notes sont seulement sur cet appareil. Choisis où ranger leur copie chiffrée.</p>
+        <div class="choice">
+          <h3>Un fichier chiffré</h3>
+          <template v-if="canPickFiles()">
+            <p class="hint">
+              Sur un disque de ton réseau ou ailleurs. Crée-le sur le premier appareil, choisis le
+              même sur les suivants.
+            </p>
+            <div class="actions">
+              <button class="button" :disabled="busy" @click="connectFile('create')">
+                Créer le fichier
+              </button>
+              <button class="button" :disabled="busy" @click="connectFile('open')">
+                Choisir un fichier existant
+              </button>
+            </div>
+          </template>
+          <p v-else class="hint">
+            Ce navigateur ne sait pas tenir un fichier à jour. Utilise Chrome ou Edge, ou passe par
+            les sauvegardes ci-dessous.
+          </p>
+        </div>
+        <div class="choice">
+          <h3>Un serveur</h3>
+          <p class="hint">Le tien, dès qu'il suivra le protocole décrit avec le code de l'app.</p>
+          <ServerForm v-if="choosingServer" action="Brancher" :busy @submit="connectServer" />
+          <button v-else class="button" @click="choosingServer = true">Brancher un serveur</button>
+        </div>
+      </template>
+    </section>
+
+    <section>
+      <h2>Sauvegardes</h2>
+      <p class="hint">
+        Le coffre est chiffré et contient tout. Le Markdown est lisible par n'importe qui : garde-le
+        en lieu sûr.
+      </p>
+      <div class="actions">
+        <button class="button" @click="exportVault">Enregistrer le coffre</button>
+        <button class="button" @click="backupPicker?.click()">Importer un coffre</button>
+        <button class="button" @click="exportMarkdown">Tout exporter en Markdown</button>
+        <button class="button" @click="markdownPicker?.click()">Importer du Markdown</button>
+      </div>
+      <input ref="backupPicker" type="file" hidden data-test="coffre" @change="importVault" />
+      <input
+        ref="markdownPicker"
+        type="file"
+        hidden
+        multiple
+        accept=".md,.markdown,.txt"
+        data-test="markdown"
+        @change="importMarkdown"
+      />
+    </section>
+
+    <section>
+      <h2>Affichage</h2>
+      <label class="field">
+        Thème
+        <select v-model="preferences.theme">
+          <option value="auto">Comme l'appareil</option>
+          <option value="light">Clair</option>
+          <option value="dark">Sombre</option>
+        </select>
+      </label>
+      <label class="field">
+        Trier les notes par
+        <select v-model="preferences.sort">
+          <option value="updatedAt">Date de modification</option>
+          <option value="createdAt">Date de création</option>
+          <option value="title">Titre</option>
+        </select>
+      </label>
+    </section>
+
+    <section>
+      <h2>Sécurité</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          :checked="vault.remembered"
+          @change="vault.setRemembered(($event.target as HTMLInputElement).checked)"
+        />
+        <span>
+          Rester déverrouillé sur cet appareil
+          <span class="hint">Qui ouvre cet appareil pourra lire tes notes.</span>
+        </span>
+      </label>
+      <label v-if="!vault.remembered" class="field">
+        Verrouiller après
+        <select v-model.number="preferences.lockAfter">
+          <option :value="5">5 minutes sans activité</option>
+          <option :value="15">15 minutes sans activité</option>
+          <option :value="60">1 heure sans activité</option>
+          <option :value="0">Jamais tant que l'app est ouverte</option>
+        </select>
+      </label>
+      <details>
+        <summary>Changer la phrase secrète</summary>
+        <NewPassphrase action="Changer la phrase" :busy @submit="changePassphrase">
+          <label class="field">
+            Phrase actuelle
+            <input
+              v-model="currentPassphrase"
+              type="password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+        </NewPassphrase>
+        <p v-if="passphraseProblem" class="problem" role="alert">{{ passphraseProblem }}</p>
+      </details>
+      <button class="button danger" @click="erase">Effacer les notes de cet appareil</button>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 8px 20px 64px;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  margin-left: -10px;
+}
+h1 {
+  font-size: 1.35rem;
+}
+section {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  padding: 26px 0;
+}
+section + section {
+  border-top: 1px solid var(--line);
+}
+section > .field,
+details,
+.choice {
+  width: 100%;
+}
+h2 {
+  font-size: 1.12rem;
+}
+h3 {
+  font-size: 1rem;
+}
+.choice {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 18px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.choice form {
+  width: 100%;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.check {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.check .hint {
+  display: block;
+}
+summary {
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 550;
+}
+details[open] summary {
+  margin-bottom: 12px;
+}
+</style>

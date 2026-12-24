@@ -1,0 +1,452 @@
+import { computed, ref, shallowReactive } from 'vue'
+import { defineStore } from 'pinia'
+import type { JSONContent } from '@tiptap/core'
+import { fromUtf8, utf8 } from '@/crypto/bytes'
+import {
+  changePassphrase as rewrap,
+  createVault,
+  open,
+  recoverVault,
+  seal,
+  unlockVault,
+  type VaultHeader,
+} from '@/crypto/vault'
+import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
+import { mergeItems } from '@/model/merge'
+import { pictureIds } from '@/model/text'
+import { database, deleteMeta, eraseEverything, getMeta, historyRange, setMeta } from '@/storage/db'
+import type { LocalVault } from '@/sync/engine'
+import type { VaultContent } from '@/sync/vaultFile'
+import { claimTab, takeOver } from '@/utils/singleTab'
+
+type Status = 'loading' | 'none' | 'locked' | 'open' | 'elsewhere'
+
+const DAY = 24 * 60 * 60 * 1000
+export const TRASH_DAYS = 30
+const HISTORY_EVERY = 10 * 60 * 1000
+const HISTORY_MAX = 30
+
+export interface PastVersion {
+  at: number
+  title: string
+  doc: JSONContent
+}
+
+type NotePatch = Partial<
+  Pick<Note, 'title' | 'doc' | 'notebookId' | 'tags' | 'pinned' | 'favorite' | 'trashedAt'>
+>
+
+export const useVaultStore = defineStore('vault', () => {
+  const status = ref<Status>('loading')
+  const storageFailed = ref(false)
+  const header = ref<VaultHeader>()
+  const remembered = ref(false)
+  const items = shallowReactive(new Map<string, Item>())
+  /** Augmente à chaque modification locale : la synchro s'y accroche. */
+  const revision = ref(0)
+
+  let key: CryptoKey | undefined
+  let deviceId = ''
+  const beforeRead = new Set<() => void>()
+  const beforeLock = new Set<() => Promise<void> | void>()
+  const lastSnapshot = new Map<string, number>()
+
+  const every = <T extends Item['type']>(type: T) =>
+    [...items.values()].filter((item): item is Extract<Item, { type: T }> => item.type === type)
+
+  const allNotes = computed(() => every('note'))
+  const notes = computed(() => allNotes.value.filter((note) => note.trashedAt === null))
+  const trash = computed(() => allNotes.value.filter((note) => note.trashedAt !== null))
+  const notebooks = computed(() =>
+    every('notebook').sort((a, b) => a.name.localeCompare(b.name, 'fr')),
+  )
+  const tags = computed(() => {
+    const counts = new Map<string, number>()
+    for (const note of notes.value)
+      for (const tag of note.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    return [...counts].sort(([a], [b]) => a.localeCompare(b, 'fr'))
+  })
+
+  // --- Écriture sur l'appareil -------------------------------------------------------------
+
+  // Une seule file : deux écritures du même élément ne peuvent pas se doubler.
+  let queue: Promise<void> = Promise.resolve()
+
+  function enqueue(work: (key: CryptoKey) => Promise<void>) {
+    const withKey = key!
+    queue = queue
+      .then(() => work(withKey))
+      .then(
+        () => void (storageFailed.value = false),
+        (error) => {
+          console.error(error)
+          storageFailed.value = true
+        },
+      )
+  }
+
+  const sealJson = (withKey: CryptoKey, value: unknown, context: string) =>
+    seal(withKey, utf8(JSON.stringify(value)), context)
+
+  const saveItems = (changed: Item[]) =>
+    enqueue(async (withKey) => {
+      const rows = await Promise.all(
+        changed.map(async (item) => ({
+          id: item.id,
+          sealed: await sealJson(withKey, item, item.id),
+        })),
+      )
+      const tx = (await database()).transaction('items', 'readwrite')
+      await Promise.all([...rows.map((row) => tx.store.put(row)), tx.done])
+    })
+
+  const saveHeader = (next: VaultHeader) => {
+    header.value = next
+    // Copie simple : IndexedDB ne sait pas ranger un objet réactif.
+    return setMeta('header', JSON.parse(JSON.stringify(next)) as VaultHeader)
+  }
+
+  function snapshot(note: Note) {
+    const at = note.updatedAt
+    lastSnapshot.set(note.id, Date.now())
+    enqueue(async (withKey) => {
+      const past: PastVersion = { at, title: note.title, doc: note.doc }
+      const db = await database()
+      await db.put('history', {
+        noteId: note.id,
+        at,
+        sealed: await sealJson(withKey, past, `${note.id}/versions`),
+      })
+      const keys = await db.getAllKeys('history', historyRange(note.id))
+      for (const old of keys.slice(0, -HISTORY_MAX)) await db.delete('history', old)
+    })
+  }
+
+  // --- Modifications -----------------------------------------------------------------------
+
+  const bump = (item?: Item) => ({
+    versions: { ...item?.versions, [deviceId]: (item?.versions[deviceId] ?? 0) + 1 },
+    updatedAt: Date.now(),
+  })
+
+  function commit(...changed: Item[]) {
+    for (const item of changed) items.set(item.id, item)
+    revision.value++
+    saveItems(changed)
+  }
+
+  const find = <T extends Item['type']>(type: T, id: string | null | undefined) => {
+    const item = id ? items.get(id) : undefined
+    return item?.type === type ? (item as Extract<Item, { type: T }>) : undefined
+  }
+  const note = (id?: string | null) => find('note', id)
+  const notebook = (id?: string | null) => find('notebook', id)
+  const picture = (id?: string | null) => find('picture', id)
+
+  function addNote(initial: NotePatch = {}): Note {
+    const created: Note = {
+      id: crypto.randomUUID(),
+      type: 'note',
+      title: '',
+      doc: EMPTY_DOC,
+      notebookId: null,
+      tags: [],
+      pinned: false,
+      favorite: false,
+      trashedAt: null,
+      createdAt: Date.now(),
+      ...initial,
+      ...bump(),
+    }
+    commit(created)
+    return created
+  }
+
+  function updateNote(id: string, patch: NotePatch) {
+    const before = note(id)
+    if (!before) return
+    const editsText = 'doc' in patch || 'title' in patch
+    if (editsText && Date.now() - (lastSnapshot.get(id) ?? 0) > HISTORY_EVERY) {
+      if (before.title || before.doc !== EMPTY_DOC) snapshot(before)
+      else lastSnapshot.set(id, Date.now())
+    }
+    commit({ ...before, ...patch, ...bump(before) })
+  }
+
+  function purge(ids: string[]) {
+    const gone = new Set(ids)
+    const kept = new Set(
+      allNotes.value.filter((n) => !gone.has(n.id)).flatMap((n) => pictureIds(n.doc)),
+    )
+    const orphans = ids
+      .flatMap((id) => pictureIds(note(id)?.doc ?? EMPTY_DOC))
+      .filter((id) => !kept.has(id) && picture(id))
+    const targets = [...new Set([...ids, ...orphans])].map((id) => items.get(id)!)
+    if (!targets.length) return
+    commit(...targets.map((item): Item => ({ id: item.id, type: 'deleted', ...bump(item) })))
+    enqueue(async () => {
+      const db = await database()
+      for (const id of ids) await db.delete('history', historyRange(id))
+    })
+  }
+
+  function addNotebook(name: string, parentId: string | null = null): Notebook {
+    const created: Notebook = {
+      id: crypto.randomUUID(),
+      type: 'notebook',
+      name,
+      parentId,
+      ...bump(),
+    }
+    commit(created)
+    return created
+  }
+
+  function renameNotebook(id: string, name: string) {
+    const before = notebook(id)
+    if (before) commit({ ...before, name, ...bump(before) })
+  }
+
+  /** Le carnet disparaît, pas ses notes : elles et ses sous-carnets remontent d'un cran. */
+  function removeNotebook(id: string) {
+    const gone = notebook(id)
+    if (!gone) return
+    commit(
+      { id, type: 'deleted', ...bump(gone) },
+      ...notebooks.value
+        .filter((child) => child.parentId === id)
+        .map((child) => ({ ...child, parentId: gone.parentId, ...bump(child) })),
+      ...allNotes.value
+        .filter((n) => n.notebookId === id)
+        .map((n) => ({ ...n, notebookId: gone.parentId, ...bump(n) })),
+    )
+  }
+
+  /** Avec `next` à null, retire le tag partout. */
+  function renameTag(tag: string, next: string | null) {
+    const changed = allNotes.value
+      .filter((n) => n.tags.includes(tag))
+      .map((n) => {
+        const others = n.tags.filter((other) => other !== tag && other !== next)
+        return { ...n, tags: next ? [...others, next] : others, ...bump(n) }
+      })
+    if (changed.length) commit(...changed)
+  }
+
+  function addPicture(mime: string, base64: string): Picture {
+    const created: Picture = { id: crypto.randomUUID(), type: 'picture', mime, base64, ...bump() }
+    commit(created)
+    return created
+  }
+
+  async function pastVersions(noteId: string): Promise<PastVersion[]> {
+    const withKey = key!
+    const rows = await (await database()).getAll('history', historyRange(noteId))
+    const versions = await Promise.all(
+      rows.map(
+        async (row) =>
+          JSON.parse(
+            fromUtf8(await open(withKey, row.sealed, `${noteId}/versions`)),
+          ) as PastVersion,
+      ),
+    )
+    return versions.reverse()
+  }
+
+  // --- Synchro et sauvegardes --------------------------------------------------------------
+
+  /** Range des éléments déjà fusionnés, venus d'une autre copie. */
+  function applyRemote(changed: Item[]) {
+    for (const item of changed) {
+      const before = note(item.id)
+      if (before && item.type === 'note' && item.doc !== before.doc) snapshot(before)
+      items.set(item.id, item)
+    }
+    saveItems(changed)
+  }
+
+  const local = (): LocalVault => ({
+    key: key!,
+    header: () => header.value!,
+    items: () => {
+      flushEditors()
+      return items
+    },
+    revision: () => revision.value,
+    applyRemote,
+    adoptHeader: (next) => void saveHeader(next),
+  })
+
+  const flushEditors = () => beforeRead.forEach((flush) => flush())
+
+  /** Ajoute le contenu d'une sauvegarde à celui du coffre ouvert. */
+  function importItems(imported: Item[]) {
+    flushEditors()
+    const { changed } = mergeItems(items, imported)
+    if (!changed.length) return 0
+    applyRemote(changed)
+    revision.value++
+    return changed.filter((item) => item.type === 'note').length
+  }
+
+  const content = (): VaultContent => ({
+    header: header.value!,
+    items: [...local().items().values()],
+  })
+
+  // --- Ouverture et fermeture ----------------------------------------------------------------
+
+  async function start(openedKey: CryptoKey) {
+    key = openedKey
+    deviceId = (await getMeta('deviceId')) ?? ''
+    if (!deviceId) {
+      // Court : il est répété dans chaque note modifiée ici.
+      deviceId = crypto.randomUUID().slice(0, 8)
+      await setMeta('deviceId', deviceId)
+    }
+    const rows = await (await database()).getAll('items')
+    const loaded = await Promise.all(
+      rows.map(async (row) => JSON.parse(fromUtf8(await open(openedKey, row.sealed, row.id)))),
+    )
+    items.clear()
+    for (const item of loaded as Item[]) items.set(item.id, item)
+    status.value = 'open'
+    const expired = trash.value.filter((n) => Date.now() - n.trashedAt! > TRASH_DAYS * DAY)
+    if (expired.length) purge(expired.map((n) => n.id))
+    // Demande au navigateur de ne pas effacer les notes quand la place manque.
+    void navigator.storage?.persist?.()
+  }
+
+  async function close() {
+    flushEditors()
+    for (const wait of beforeLock) await wait()
+    await queue
+    key = undefined
+    items.clear()
+    lastSnapshot.clear()
+  }
+
+  async function loseTab() {
+    if (status.value === 'open') await close()
+    status.value = 'elsewhere'
+  }
+
+  async function init() {
+    if (!(await claimTab(loseTab))) {
+      status.value = 'elsewhere'
+      return
+    }
+    await load()
+  }
+
+  async function useHere() {
+    await takeOver(loseTab)
+    await load()
+  }
+
+  async function load() {
+    header.value = await getMeta('header')
+    if (!header.value) {
+      status.value = 'none'
+      return
+    }
+    const rememberedKey = await getMeta('rememberedKey')
+    remembered.value = !!rememberedKey
+    if (rememberedKey) await start(rememberedKey)
+    else status.value = 'locked'
+  }
+
+  /** Rend la clé de secours, à montrer une seule fois. L'app s'ouvre après `finish`. */
+  async function create(passphrase: string) {
+    const created = await createVault(passphrase)
+    const finish = async () => {
+      await saveHeader(created.header)
+      await start(created.key)
+    }
+    return { recoveryKey: created.recoveryKey, finish }
+  }
+
+  async function join(openedKey: CryptoKey, joined: VaultContent) {
+    await saveHeader(joined.header)
+    await start(openedKey)
+    applyRemote(joined.items)
+  }
+
+  async function setRemembered(value: boolean) {
+    if (value) await setMeta('rememberedKey', key!)
+    else await deleteMeta('rememberedKey')
+    remembered.value = value
+  }
+
+  async function unlock(passphrase: string, remember: boolean) {
+    await start(await unlockVault(header.value!, passphrase))
+    if (remember) await setRemembered(true)
+  }
+
+  async function recover(recoveryKey: string, next: string) {
+    const recovered = await recoverVault(header.value!, recoveryKey, next)
+    await saveHeader(recovered.header)
+    await start(recovered.key)
+    revision.value++
+  }
+
+  async function changePassphrase(current: string, next: string) {
+    await saveHeader(await rewrap(header.value!, current, next))
+    revision.value++
+  }
+
+  async function lock() {
+    await setRemembered(false)
+    await close()
+    status.value = 'locked'
+  }
+
+  async function erase() {
+    await close()
+    await eraseEverything()
+    header.value = undefined
+    remembered.value = false
+    status.value = 'none'
+  }
+
+  return {
+    status,
+    storageFailed,
+    header,
+    remembered,
+    revision,
+    notes,
+    trash,
+    notebooks,
+    tags,
+    note,
+    notebook,
+    picture,
+    addNote,
+    updateNote,
+    purge,
+    addNotebook,
+    renameNotebook,
+    removeNotebook,
+    renameTag,
+    addPicture,
+    pastVersions,
+    importItems,
+    content,
+    local,
+    /** Appelé juste avant toute lecture d'ensemble, pour y inclure les frappes en attente. */
+    beforeRead,
+    beforeLock,
+    flushEditors,
+    init,
+    useHere,
+    create,
+    join,
+    unlock,
+    recover,
+    changePassphrase,
+    setRemembered,
+    lock,
+    erase,
+  }
+})

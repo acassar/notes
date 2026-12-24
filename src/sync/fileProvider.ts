@@ -1,0 +1,92 @@
+import { sameBytes, type Bytes } from '@/crypto/bytes'
+import {
+  PermissionNeededError,
+  ProviderError,
+  RemoteChangedError,
+  UnreachableError,
+  type RemoteState,
+  type RemoteVersion,
+  type SyncProvider,
+} from './provider'
+
+const versionOf = (file: File): RemoteVersion => `${file.lastModified}-${file.size}`
+
+function explain(error: unknown): never {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+      throw new PermissionNeededError()
+    if (error.name === 'NotFoundError' || error.name === 'NotReadableError')
+      throw new UnreachableError('Fichier introuvable. Le disque réseau est-il connecté ?')
+    if (error.name === 'NoModificationAllowedError')
+      throw new UnreachableError('Le fichier est occupé ou en lecture seule.')
+  }
+  throw error
+}
+
+/** Un fichier choisi par la personne, n'importe où où le système sait écrire. */
+export class FileProvider implements SyncProvider {
+  constructor(private readonly handle: FileSystemFileHandle) {}
+
+  private async file(): Promise<File> {
+    if ((await this.handle.queryPermission({ mode: 'readwrite' })) !== 'granted')
+      throw new PermissionNeededError()
+    return this.handle.getFile()
+  }
+
+  async read(known?: RemoteVersion): Promise<RemoteState> {
+    try {
+      const file = await this.file()
+      if (file.size === 0) return { status: 'empty' }
+      const version = versionOf(file)
+      if (version === known) return { status: 'unchanged' }
+      return { status: 'data', bytes: new Uint8Array(await file.arrayBuffer()), version }
+    } catch (error) {
+      explain(error)
+    }
+  }
+
+  async write(bytes: Bytes, expected: RemoteVersion | null): Promise<RemoteVersion> {
+    try {
+      const before = await this.file()
+      if ((before.size === 0 ? null : versionOf(before)) !== expected)
+        throw new RemoteChangedError()
+      const writable = await this.handle.createWritable()
+      try {
+        await writable.write(bytes)
+      } catch (error) {
+        await writable.abort().catch(() => {})
+        throw error
+      }
+      await writable.close()
+      // Android et certains partages n'écrivent pas d'un bloc : on relit pour être sûr.
+      const after = await this.file()
+      const written = new Uint8Array(await after.arrayBuffer())
+      if (!sameBytes(written, bytes))
+        throw new ProviderError("Le fichier relu n'est pas celui qui vient d'être écrit.")
+      return versionOf(after)
+    } catch (error) {
+      explain(error)
+    }
+  }
+}
+
+export const canPickFiles = () => 'showSaveFilePicker' in window && 'showOpenFilePicker' in window
+
+const FILE_NAME = 'mes-notes.coffre'
+
+/** Rend null si la personne referme le sélecteur. */
+export async function pickFile(mode: 'create' | 'open'): Promise<FileSystemFileHandle | null> {
+  try {
+    if (mode === 'create')
+      return await window.showSaveFilePicker({ id: 'coffre', suggestedName: FILE_NAME })
+    const [handle] = await window.showOpenFilePicker({ id: 'coffre' })
+    return handle ?? null
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return null
+    throw error
+  }
+}
+
+/** À appeler pendant un geste (toucher, clic), sinon le navigateur refuse d'office. */
+export const askPermission = async (handle: FileSystemFileHandle) =>
+  (await handle.requestPermission({ mode: 'readwrite' })) === 'granted'

@@ -1,0 +1,42 @@
+import { shallowRef } from 'vue'
+
+export interface DialogRequest {
+  title: string
+  message?: string
+  action: string
+  danger?: boolean
+  /** Présent : la boîte demande un texte. */
+  field?: { label: string; initial: string; type?: 'text' | 'password' }
+  resolve: (answer: string | null) => void
+}
+
+export const currentDialog = shallowRef<DialogRequest | null>(null)
+
+const show = (request: Omit<DialogRequest, 'resolve'>) =>
+  new Promise<string | null>((resolve) => {
+    currentDialog.value?.resolve(null)
+    currentDialog.value = { ...request, resolve }
+  })
+
+/** Rend le texte saisi, ou null si on annule. */
+export const askText = (options: {
+  title: string
+  label: string
+  action: string
+  message?: string
+  initial?: string
+  type?: 'text' | 'password'
+}) =>
+  show({
+    title: options.title,
+    message: options.message,
+    action: options.action,
+    field: { label: options.label, initial: options.initial ?? '', type: options.type },
+  })
+
+export const confirmAction = async (options: {
+  title: string
+  message?: string
+  action: string
+  danger?: boolean
+}) => (await show(options)) !== null

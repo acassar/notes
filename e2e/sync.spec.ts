@@ -1,0 +1,159 @@
+import { expect, test, type Page } from '@playwright/test'
+import {
+  createVault,
+  editorText,
+  fakeFilePicker,
+  noteLink,
+  PASSPHRASE,
+  readFile,
+  unlock,
+  writeFile,
+  writeNote,
+} from './helpers'
+import { startServer } from './server'
+
+const TOKEN = 'jeton-de-test'
+
+const openFound = async (page: Page) => {
+  await page.getByLabel('Phrase secrète du coffre').fill(PASSPHRASE)
+  await page.getByRole('button', { name: 'Ouvrir', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Toutes les notes' })).toBeVisible()
+}
+const settings = (page: Page) => page.getByRole('link', { name: 'Réglages' }).click()
+const syncNow = async (page: Page) => {
+  await page.locator('button.badge').click()
+  await expect(page.locator('button.badge.ok')).toBeVisible()
+}
+
+test('fichier chiffré : deux appareils, puis un conflit', async ({ page, browser }) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await writeNote(page, 'Partagée', 'depuis le premier')
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const written = Buffer.from(await readFile(page)).toString('latin1')
+  expect(written).toContain('notes-coffre')
+  expect(written).not.toContain('premier')
+
+  // Le second appareil a son propre stockage : on y dépose le fichier, comme le ferait le NAS.
+  const other = await (await browser.newContext()).newPage()
+  await fakeFilePicker(other)
+  await other.goto('/')
+  await writeFile(other, await readFile(page))
+  await other.getByRole('button', { name: "J'ai déjà un coffre" }).click()
+  await other.getByRole('button', { name: 'Dans un fichier' }).click()
+  await openFound(other)
+  await expect(noteLink(other, 'Partagée')).toBeVisible()
+  await expect(other.locator('button.badge.ok')).toBeVisible()
+
+  // Chacun modifie la même note de son côté.
+  await noteLink(other, 'Partagée').click()
+  await editorText(other).click()
+  await other.keyboard.type('SECOND ')
+  await syncNow(other)
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await noteLink(page, 'Partagée').click()
+  await editorText(page).click()
+  await page.keyboard.type('PREMIER ')
+  await writeFile(page, await readFile(other))
+  await syncNow(page)
+  await expect(page.locator('section.list li')).toHaveCount(2)
+  await expect(page.locator('section.list')).toContainText('SECOND')
+  await expect(page.locator('section.list')).toContainText('PREMIER')
+  await expect(page.locator('section.list')).toContainText('(copie en conflit)')
+})
+
+test('fichier abîmé : on prévient, puis on répare', async ({ page }) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await writeNote(page, 'Solide', 'texte')
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const good = await readFile(page)
+  await writeFile(page, good.slice(0, good.length / 2))
+  await page.getByRole('button', { name: 'Synchroniser maintenant' }).click()
+  await expect(page.getByText('Le coffre distant est vide ou abîmé.')).toBeVisible()
+  await page.getByRole('button', { name: 'Réécrire depuis cet appareil' }).click()
+  await page.getByRole('button', { name: 'Réécrire', exact: true }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  expect((await readFile(page)).length).toBeGreaterThan(good.length / 2)
+})
+
+test('la synchro reprend toute seule après un déverrouillage', async ({ page }) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const before = (await readFile(page)).length
+  await page.goto('/')
+  await unlock(page)
+  await expect(page.locator('button.badge.ok')).toBeVisible()
+  await writeNote(page, 'Plus tard', 'x'.repeat(50))
+  // Sans rien toucher : l'envoi part quelques secondes après la frappe.
+  await expect
+    .poll(async () => (await readFile(page)).length, { timeout: 12_000 })
+    .toBeGreaterThan(before)
+})
+
+test('serveur : même coffre sur deux appareils, et un jeton faux est refusé', async ({
+  page,
+  browser,
+}) => {
+  const server = await startServer(TOKEN)
+  await createVault(page)
+  await writeNote(page, 'En ligne', 'bonjour')
+  await settings(page)
+  const connect = async (token: string) => {
+    await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+    await page.getByLabel("Jeton d'accès").fill(token)
+    await page.getByRole('button', { name: 'Brancher', exact: true }).click()
+  }
+  await page.getByRole('button', { name: 'Brancher un serveur' }).click()
+  await connect('faux')
+  await expect(page.getByRole('alert')).toContainText('Le serveur refuse le jeton.')
+  await connect(TOKEN)
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  expect(server.content()!.toString('latin1')).not.toContain('bonjour')
+
+  const other = await (await browser.newContext()).newPage()
+  await other.goto('/')
+  await other.getByRole('button', { name: "J'ai déjà un coffre" }).click()
+  await other.getByRole('button', { name: 'Sur un serveur' }).click()
+  await other.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+  await other.getByLabel("Jeton d'accès").fill(TOKEN)
+  await other.getByRole('button', { name: 'Continuer' }).click()
+  await openFound(other)
+  await noteLink(other, 'En ligne').click()
+  await editorText(other).click()
+  await other.keyboard.press('End')
+  await other.keyboard.type(' à toi')
+  await syncNow(other)
+
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await noteLink(page, 'En ligne').click()
+  await syncNow(page)
+  await expect(editorText(page)).toContainText('bonjour à toi')
+  await server.stop()
+})
+
+test('sauvegarde : le coffre exporté se réimporte dans un autre', async ({ page, browser }) => {
+  await createVault(page)
+  await writeNote(page, 'Archivée', 'à garder')
+  await settings(page)
+  const downloaded = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Enregistrer le coffre' }).click()
+  const path = await (await downloaded).path()
+
+  const other = await (await browser.newContext()).newPage()
+  await createVault(other)
+  await settings(other)
+  await other.locator('[data-test=coffre]').setInputFiles(path)
+  await other.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+  await other.getByRole('button', { name: 'Importer', exact: true }).click()
+  await expect(other.getByText('Notes ajoutées ou mises à jour : 1.')).toBeVisible()
+  await other.getByRole('link', { name: 'Retour aux notes' }).click()
+  await expect(noteLink(other, 'Archivée')).toBeVisible()
+})
