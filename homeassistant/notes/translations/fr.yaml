@@ -1,0 +1,8 @@
+configuration:
+  taille_max_mo:
+    name: Taille maximale d'un coffre (Mo)
+    description: >-
+      Jusqu'à 350. L'envoi d'un gros coffre prend en mémoire deux à trois fois sa taille.
+  historique_max_mo:
+    name: Anciennes versions, par coffre (Mo)
+    description: Place que peuvent prendre les versions passées. Elles entrent dans les sauvegardes.

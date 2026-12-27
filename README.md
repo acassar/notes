@@ -42,6 +42,11 @@ cp .env.example .env    # y mettre le domaine
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
+Sous Home Assistant, le serveur de synchro s'installe comme un add-on, joignable en HTTPS par
+Tailscale : voir [homeassistant/notes/DOCS.md](homeassistant/notes/DOCS.md). Son image n'est publiée
+que quand `version` augmente dans `homeassistant/notes/config.yaml` : c'est à faire pour chaque
+changement du serveur à livrer aux personnes qui l'utilisent.
+
 **HTTPS est obligatoire** : sans lui, le navigateur ne donne ni chiffrement, ni installation, ni accès
 aux fichiers.
 

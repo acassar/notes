@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { VaultStorage } from './storage.ts'
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -72,6 +72,13 @@ export class GuestVaults {
       await rm(temporary, { recursive: true, force: true })
       throw error
     }
+    return token
+  }
+
+  /** Un nouveau jeton pour un coffre de `list` : l'ancien n'ouvre plus rien. */
+  async renew(folder: string) {
+    const token = randomBytes(32).toString('hex')
+    await rename(join(this.folder, basename(folder)), join(this.folder, idOf(token)))
     return token
   }
 
