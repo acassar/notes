@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 
 const PAUSE_BEFORE_RESTART = 5000
+const GRACE = 3000
 
 /** Des programmes à garder en marche : chacun est relancé s'il s'arrête. */
 export class Processes {
@@ -11,7 +12,14 @@ export class Processes {
   /** Rend de quoi l'arrêter pour qu'il reparte, avec ce qui a changé sur le disque. */
   keep(command: string, args: string[], env: Record<string, string> = {}) {
     let child = this.start(command, args, env, (next) => (child = next))
-    return { restart: () => void child.kill('SIGTERM') }
+    return {
+      restart: () => {
+        const former = child
+        former.kill('SIGTERM')
+        // Un long transfert le retiendrait. Le couper est sans danger : un coffre s'écrit d'un bloc.
+        setTimeout(() => former.kill('SIGKILL'), GRACE)
+      },
+    }
   }
 
   private start(

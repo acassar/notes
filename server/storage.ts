@@ -55,7 +55,10 @@ export class VaultStorage {
 
   /** À appeler au démarrage : échoue tout de suite si le dossier n'est pas accessible en écriture. */
   async prepare() {
-    await mkdir(this.history, { recursive: true })
+    // Pas `recursive` : recréer le dossier d'un coffre retiré entre-temps le rouvrirait.
+    await mkdir(this.history).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error
+    })
     const probe = join(this.folder, '.essai')
     await (await open(probe, 'w')).close()
     await rm(probe)

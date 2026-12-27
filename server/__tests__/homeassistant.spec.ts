@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { GuestVaults } from '../guests.ts'
 import { createPage } from '../homeassistant/page.ts'
+import { Processes } from '../homeassistant/processes.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
 import { Vaults } from '../homeassistant/vaults.ts'
+import { VaultStorage } from '../storage.ts'
 
 const HOST = 'notes.exemple.ts.net'
 const ready: Connection = { step: 'ready', host: HOST, expires: null }
@@ -116,6 +118,14 @@ describe("page de l'add-on", () => {
     expect(restarts).toBe(1)
   })
 
+  it('garde le lien affiché et le jeton du disque d’accord après un double clic', async () => {
+    const url = await open()
+    const renew = () => post(url, { action: 'renouveler', coffre: '' })
+    await Promise.all([renew(), renew(), renew()])
+    const token = (await readFile(join(folder, 'jeton'), 'utf8')).trim()
+    expect(await (await fetch(url)).text()).toContain(`#${token}`)
+  })
+
   it('efface les anciennes versions du seul coffre demandé', async () => {
     const url = await open()
     await add(url, 'Camille')
@@ -140,7 +150,9 @@ describe("page de l'add-on", () => {
 
   it("n'ouvre pas de coffre tant que l'adresse n'est pas connue", async () => {
     connection = { step: 'https' }
-    expect(await add(await open(), 'Camille')).toContain('Activer HTTPS')
+    const html = await add(await open(), 'Camille')
+    expect(html).toContain("Rien n'a été fait")
+    expect(html).not.toContain('http-equiv="refresh"')
     expect(await guests.list()).toEqual([])
   })
 
@@ -151,3 +163,27 @@ describe("page de l'add-on", () => {
     expect(await (await fetch(url)).text()).toContain('Disable key expiry')
   })
 })
+
+it('un coffre retiré pendant sa préparation ne se rouvre pas', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'retire-'))
+  await expect(new VaultStorage(join(parent, 'retire')).prepare()).rejects.toThrow('ENOENT')
+  expect(await readdir(parent)).toEqual([])
+  await rm(parent, { recursive: true })
+})
+
+it('un programme qui ne veut pas s’arrêter est coupé, puis relancé', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'relance-'))
+  const starts = async () =>
+    (await readFile(join(folder, 'departs'), 'utf8').catch(() => '')).split('\n').length - 1
+  const processes = new Processes()
+  const program = processes.keep('sh', [
+    '-c',
+    `trap '' TERM; echo >> ${folder}/departs; while :; do sleep 0.1; done`,
+  ])
+  await expect.poll(starts).toBe(1)
+  program.restart()
+  await expect.poll(starts, { timeout: 12_000, interval: 200 }).toBe(2)
+  program.restart()
+  await processes.stop()
+  await rm(folder, { recursive: true })
+}, 20_000)

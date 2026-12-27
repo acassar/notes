@@ -46,7 +46,8 @@ const act = (vault: string, action: string, label: string) => `<form method="pos
 /** Repliées : ces actions ne se rattrapent pas. */
 const manage = (vault: string) => `<details><summary>Gérer</summary>
 <p>Effacer les anciennes versions gardées par le serveur : à faire après avoir chiffré des notes qui ne
-l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Les notes actuelles restent.</p>
+l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Attends que la synchro soit à jour sur
+tous les appareils, sinon la version à effacer reviendra. Les notes actuelles restent.</p>
 ${act(vault, 'effacer', 'Effacer les anciennes versions')}
 <p>Changer le lien, s'il est perdu ou connu de quelqu'un : l'ancien ne marchera plus, et chaque appareil
 devra être rebranché avec le nouveau.</p>
@@ -116,6 +117,10 @@ ${vaults.length ? `<ul>${vaults.map(describe).join('')}</ul>` : ''}
   <button name="action" value="ajouter">Ouvrir un coffre</button>
 </form>`
 }
+
+/** Sans l'adresse, on ne pourrait pas montrer un lien, qui ne se revoit pas : on ne fait donc rien. */
+const NOT_NOW = `<p class="notice" role="alert">Rien n'a été fait : le serveur n'est pas encore joignable.
+<a href="">Reviens à la page</a> et recommence.</p>`
 
 const layout = (content: string, refresh: boolean) => `<!doctype html>
 <html lang="fr">
@@ -194,25 +199,32 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
     return { problem: 'Action inconnue.' }
   }
 
+  // L'une après l'autre : deux clics rapprochés ne doivent pas se mélanger.
+  let queue: Promise<unknown> = Promise.resolve()
+  function applyInTurn(form: URLSearchParams) {
+    const result = queue.then(() => apply(form))
+    queue = result.catch(() => {})
+    return result
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
     if (request.socket.remoteAddress?.replace(/^::ffff:/, '') !== allowedFrom)
       return response.writeHead(403).end()
     const current = connection()
-    // Sans adresse, on ne pourrait pas donner le lien du nouveau coffre, qui ne se revoit pas.
-    const outcome =
-      request.method === 'POST' && current.step === 'ready'
-        ? await apply(await formFrom(request))
-        : undefined
+    const asked = request.method === 'POST'
+    const refused = asked && current.step !== 'ready'
+    const outcome = asked && !refused ? await applyInTurn(await formFrom(request)) : undefined
     const content =
       current.step === 'ready'
         ? ready(current, vaults.token, await vaults.others(), outcome)
-        : setup(current)
+        : `${refused ? NOT_NOW : ''}${setup(current)}`
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
     })
-    response.end(layout(content, current.step !== 'ready'))
+    // Recharger effacerait le refus avant qu'il ne soit lu.
+    response.end(layout(content, current.step !== 'ready' && !refused))
   }
 
   return createServer((request, response) => {

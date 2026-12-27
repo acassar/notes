@@ -52,8 +52,11 @@ connexion affiché par l'add-on. Fais de même sur les autres appareils, avec le
   personnes. La suite est décrite dans
   [« Retrouver une note perdue »](https://github.com/acassar/notes/blob/main/docs/installer-serveur.md#retrouver-une-note-perdue).
 - **Effacer.** Sur la page de l'add-on, « Gérer », puis « Effacer les anciennes versions ». C'est à faire
-  si tu as chiffré des notes qui ne l'étaient pas, ou si quelqu'un a connu ton ancienne phrase. Supprime
-  aussi les sauvegardes de Home Assistant qui les contiennent.
+  si tu as chiffré des notes qui ne l'étaient pas, ou si quelqu'un a connu ton ancienne phrase. Attends
+  d'abord que la synchro soit à jour sur tous tes appareils, sinon la version à effacer reviendra.
+  Supprime aussi les sauvegardes de Home Assistant qui les contiennent. Si quelqu'un a pu copier une
+  ancienne version **et** connaît l'ancienne phrase, ça ne suffit pas : la clé du coffre n'a pas changé.
+  Crée alors un nouveau coffre et importes-y tes notes en Markdown.
 
 Un lien perdu, ou connu de quelqu'un, se change au même endroit.
 
