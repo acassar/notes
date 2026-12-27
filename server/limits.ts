@@ -4,12 +4,14 @@ import type { IncomingMessage } from 'node:http'
 const DAY = 24 * 60 * 60_000
 const NEW_VAULTS_PER_DAY = 10
 /** Chaque envoi tient en mémoire le temps d'arriver. */
-const REQUESTS_AT_ONCE = 6
+const REQUESTS_AT_ONCE = 3
 
 /** Mémoire que toutes les demandes ensemble peuvent occuper, à raison d'un coffre plein chacune. */
 const MEMORY = 256 * 1024 * 1024
-/** De quoi transférer un coffre sur une connexion lente, sans pouvoir garder sa place des heures. */
-export const GUEST_TIMEOUT = 10 * 60_000
+/** Une connexion qui ne transmet plus rien rend sa place. */
+export const IDLE_TIMEOUT = 60_000
+/** Un peu plus que ce que l'app s'accorde : une minute, et un transfert à 1 Mbit/s. */
+export const timeFor = (bytes: number) => 90_000 + (1.5 * bytes) / 125
 
 /** En IPv6, un abonné reçoit tout un bloc /64 : c'est lui qu'il faut compter, pas l'adresse. */
 export function networkOf(address: string) {

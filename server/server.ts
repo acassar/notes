@@ -2,7 +2,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { NoRoomError, type GuestVaults } from './guests.ts'
-import { clientOf, GUEST_TIMEOUT, Limits } from './limits.ts'
+import { clientOf, IDLE_TIMEOUT, Limits, timeFor } from './limits.ts'
 import { etagOf, type VaultStorage, type WriteResult } from './storage.ts'
 
 export const VAULT_PATH = '/api/coffre'
@@ -119,16 +119,18 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
     if (request.method === 'OPTIONS') return answer(204)
     if (!forGuests) return authorized(request) ? serve(owner, request, response) : answer(401)
 
+    const access = guest(request)
+    if (!access) return answer(401)
     const client = clientOf(request)
     if (!limits.enter(client)) return answer(429)
     // Jusqu'au dernier octet reçu : le coffre reste en mémoire tant que l'appareil le télécharge.
-    const timeout = setTimeout(() => request.destroy(), GUEST_TIMEOUT)
+    const timeout = setTimeout(() => request.destroy(), timeFor(access.maxBytes))
+    response.setTimeout(IDLE_TIMEOUT, () => request.destroy())
     response.once('close', () => {
       clearTimeout(timeout)
       limits.leave(client)
     })
-    const access = guest(request)
-    return access ? serve(access, request, response) : answer(401)
+    return serve(access, request, response)
   }
 
   async function serve(vault: Access, request: IncomingMessage, response: ServerResponse) {

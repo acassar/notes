@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { VaultStorage } from './storage.ts'
+import { etagOf, VaultStorage, type WriteResult } from './storage.ts'
 
 export interface GuestLimits {
   /** Taille d'un coffre. */
@@ -81,20 +81,24 @@ export class GuestVaults {
     return this.storageOf(id).read()
   }
 
-  async write(id: string, bytes: Buffer, expected: string | null) {
+  async write(id: string, bytes: Buffer, expected: string | null): Promise<WriteResult> {
     const needed = 2 * bytes.length
-    const size = this.sizes.get(id) ?? 0
-    const others = this.used() - size
+    const others = () => this.used() - (this.sizes.get(id) ?? 0) - needed
     this.pending += needed
     try {
-      const missing = others + needed - this.totalBytes
-      // Un coffre qui ne grossit pas passe toujours, en raccourcissant son propre historique.
-      if (missing > 0 && !(await this.freeFromOthers(id, missing)) && needed > size)
-        throw new NoRoomError()
+      const missing = others() + needed - this.totalBytes
+      if (missing > 0) {
+        // Un envoi périmé ne doit rien coûter aux autres.
+        const current = await this.read(id)
+        if ((current ? etagOf(current) : null) !== expected) return { written: false }
+        const freed = await this.freeFromOthers(id, missing)
+        // Un coffre qui ne grossit pas passe toujours, en raccourcissant son propre historique.
+        if (!freed && needed > (this.sizes.get(id) ?? 0)) throw new NoRoomError()
+      }
       const { storage } = await this.writerOf(id)
       storage.historyBytes = Math.min(
         FULL_VAULTS_IN_HISTORY * this.maxBytes,
-        this.totalBytes - others - bytes.length,
+        this.totalBytes - others() - bytes.length,
       )
       try {
         return await storage.write(bytes, expected)
@@ -106,13 +110,33 @@ export class GuestVaults {
     }
   }
 
-  /** Les notes de chacun passent avant les vieilles versions des autres. Rend faux si ça ne suffit pas. */
+  /**
+   * Les notes de chacun passent avant les vieilles versions des autres. Rend faux, sans rien
+   * supprimer, si ça ne suffirait pas.
+   */
   private async freeFromOthers(id: string, missing: number) {
-    const biggestFirst = [...this.sizes].filter(([other]) => other !== id)
-    for (const [other, before] of biggestFirst.toSorted(([, a], [, b]) => b - a)) {
-      await (await this.writerOf(other)).storage.shorten(0)
-      await this.measure(other)
-      missing -= before - (this.sizes.get(other) ?? 0)
+    const others = await Promise.all(
+      [...this.sizes]
+        .filter(([other]) => other !== id)
+        .map(async ([other, size]) => {
+          // Restent le coffre et sa dernière copie.
+          const file = await stat(join(this.folder, other, 'notes.coffre')).catch(() => null)
+          return { other, spare: file ? size - 2 * file.size : 0 }
+        }),
+    )
+    const useful = others.filter(({ spare }) => spare > 0).toSorted((a, b) => b.spare - a.spare)
+    if (useful.reduce((sum, { spare }) => sum + spare, 0) < missing) return false
+    for (const { other, spare } of useful) {
+      try {
+        await (await this.writerOf(other)).storage.shorten(0)
+      } catch (error) {
+        // Un dossier abîmé ou supprimé à la main ne doit pas bloquer tout le monde.
+        console.error(`Historique de ${other} non raccourci :`, error)
+        continue
+      } finally {
+        await this.measure(other)
+      }
+      missing -= spare
       if (missing <= 0) return true
     }
     return false

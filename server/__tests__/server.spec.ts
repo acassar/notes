@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GuestVaults } from '../guests.ts'
 import { networkOf } from '../limits.ts'
 import { createVaultServer } from '../server.ts'
-import { outdated, VaultStorage } from '../storage.ts'
+import { etagOf, outdated, VaultStorage } from '../storage.ts'
 import { loadToken } from '../token.ts'
 
 /** De quoi simuler un disque plein. */
@@ -218,9 +218,9 @@ describe('coffres des personnes inscrites', () => {
   it('n’accepte qu’un seul de plusieurs envois simultanés', async () => {
     await restart(true)
     const statuses = await Promise.all(
-      Array.from({ length: 5 }, async (_, n) => (await signUp(ALICE, `envoi ${n}`)).status),
+      Array.from({ length: 3 }, async (_, n) => (await signUp(ALICE, `envoi ${n}`)).status),
     )
-    expect(statuses.toSorted()).toEqual([204, 412, 412, 412, 412])
+    expect(statuses.toSorted()).toEqual([204, 412, 412])
   })
 
   it('garde de la place aux coffres existants quand il n’y en a plus pour de nouveaux', async () => {
@@ -267,21 +267,21 @@ describe('coffres des personnes inscrites', () => {
     await restart(true)
     const headers = { 'X-Real-IP': '1.2.3.4' }
     const token = (n: number) => String(n).padStart(64, '0')
-    for (let n = 0; n < 8; n++) await signUp(token(n), 'x', headers)
+    for (let n = 0; n < 9; n++) await signUp(token(n), 'x', headers)
     const statuses = await Promise.all(
-      [10, 11, 12, 13, 14].map(async (n) => (await signUp(token(n), 'x', headers)).status),
+      [10, 11, 12].map(async (n) => (await signUp(token(n), 'x', headers)).status),
     )
-    expect(statuses.filter((status) => status === 204)).toHaveLength(2)
+    expect(statuses.filter((status) => status === 204)).toHaveLength(1)
   })
 
   it('compte un téléchargement jusqu’au bout', async () => {
     await restart(true)
     const vaults = new GuestVaults(folder, { maxBytes: 2 ** 26, totalBytes: 2 ** 30 })
     await vaults.write(vaults.idOf(ALICE)!, Buffer.alloc(2 ** 25), null)
-    // Six appareils qui commencent à recevoir, puis ne lisent plus.
+    // Trois appareils qui commencent à recevoir, puis ne lisent plus.
     const headers = { Authorization: `Bearer ${ALICE}` }
     const stuck = await Promise.all(
-      Array.from({ length: 6 }, () => {
+      Array.from({ length: 3 }, () => {
         const download = httpRequest(`${origin}/api/coffres`, { headers, agent: false })
         download.on('error', () => {}).end()
         return once(download, 'response').then(() => download)
@@ -290,6 +290,33 @@ describe('coffres des personnes inscrites', () => {
     expect((await guest(ALICE)).status).toBe(429)
     for (const download of stuck) download.destroy()
     await vi.waitFor(async () => expect((await guest(BOB)).status).toBe(404))
+  })
+
+  it('un envoi refusé ne coûte rien à l’historique des autres', async () => {
+    const vaults = new GuestVaults(folder, { maxBytes: 1000, totalBytes: 4000 })
+    const [alice, bob] = [vaults.idOf(ALICE)!, vaults.idOf(BOB)!]
+    let etag: string | null = null
+    for (const letter of 'abc') {
+      const result = await vaults.write(alice, Buffer.from(letter.repeat(600)), etag)
+      if (result.written) etag = result.etag
+    }
+    const first = await vaults.write(bob, Buffer.from('x'.repeat(100)), null)
+    const versions = () => readdir(join(folder, 'coffres', alice, 'historique'))
+    expect(await versions()).toHaveLength(3)
+
+    const big = Buffer.alloc(1000)
+    expect(await vaults.write(bob, big, '"périmé"')).toEqual({ written: false })
+    expect(await versions()).toHaveLength(3)
+    const seen = first.written ? first.etag : null
+    expect(await vaults.write(bob, big, seen)).toMatchObject({ written: true })
+    expect(await versions()).toHaveLength(1)
+
+    // Un dossier supprimé à la main ne bloque pas les autres.
+    await rm(join(folder, 'coffres', alice), { recursive: true })
+    const last = await vaults.read(bob)
+    expect(await vaults.write(bob, Buffer.alloc(900), etagOf(last!))).toMatchObject({
+      written: true,
+    })
   })
 
   it('ne retire que les plus vieilles versions d’un gros coffre', async () => {
