@@ -21,7 +21,7 @@ export const PLACES: Record<Place, { icon: Component; label: string; explain: st
     icon: Server,
     label: 'Sur un serveur',
     explain:
-      'Celui proposé ici, ou le tien. Il reçoit les notes chiffrées et ne peut pas les lire.',
+      'Le tien, ou celui d’un proche. Il reçoit les notes chiffrées et ne peut pas les lire.',
   },
   plain: {
     icon: LockKeyholeOpen,
