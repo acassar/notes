@@ -12,17 +12,20 @@ import { argon2id } from 'hash-wasm'
 import { concat, fromBase64, randomBytes, toBase64, utf8, type Bytes } from './bytes'
 import { createRecoveryKey, normalizeRecoveryKey } from './recoveryKey'
 
-export interface PlainHeader {
-  vaultId: string
-  updatedAt: number
-  encrypted: false
-}
-
-export interface EncryptedHeader {
-  encrypted?: true
+interface HeaderBase {
   vaultId: string
   /** Change avec la phrase secrète : l'en-tête le plus récent l'emporte à la synchro. */
   updatedAt: number
+  /** Coffres dont celui-ci a pris la suite en changeant de chiffrement : il peut les remplacer. */
+  replaces?: string[]
+}
+
+export interface PlainHeader extends HeaderBase {
+  encrypted: false
+}
+
+export interface EncryptedHeader extends HeaderBase {
+  encrypted?: true
   kdf: { name: 'argon2id'; salt: string; memoryKiB: number; passes: number }
   wrappedKey: string
   recoveryWrappedKey: string

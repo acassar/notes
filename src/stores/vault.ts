@@ -79,9 +79,9 @@ export const useVaultStore = defineStore('vault', () => {
   let queue: Promise<void> = Promise.resolve()
 
   function enqueue(work: (key: VaultKey) => Promise<void>) {
-    const withKey = key!
     queue = queue
-      .then(() => work(withKey))
+      // La clé est lue au moment d'écrire : elle a pu changer pendant l'attente.
+      .then(() => work(key!))
       .then(
         () => void (storageFailed.value = false),
         (error) => {
@@ -383,10 +383,21 @@ export const useVaultStore = defineStore('vault', () => {
    * Chiffre des notes qui ne l'étaient pas, ou l'inverse. C'est un nouveau coffre, avec un nouvel
    * identifiant : un ancien fichier resté lisible ne peut donc pas se remélanger au coffre chiffré.
    */
-  async function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey) {
+  function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey) {
     flushEditors()
-    await queue
+    // Dans la même file que les écritures : ce qui est modifié pendant attendra la nouvelle clé.
+    const conversion = queue.then(() => convert(nextHeader, nextKey))
+    queue = conversion.catch(() => {})
+    return conversion
+  }
+
+  async function convert(created: VaultHeader, nextKey: VaultKey) {
+    const previous = header.value!
     const previousKey = key!
+    const nextHeader: VaultHeader = {
+      ...created,
+      replaces: [...(previous.replaces ?? []), previous.vaultId],
+    }
     const db = await database()
     const rows = await Promise.all(
       [...items.values()].map(async (item) => ({
@@ -408,6 +419,8 @@ export const useVaultStore = defineStore('vault', () => {
     await Promise.all([
       tx.objectStore('meta').put(nextHeader, 'header'),
       tx.objectStore('meta').delete('rememberedKey'),
+      // Ses réglages étaient chiffrés avec l'ancienne clé ; la synchro les réécrit juste après.
+      tx.objectStore('meta').delete('target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
       ...past.map((row) => tx.objectStore('history').put(row)),
       tx.done,

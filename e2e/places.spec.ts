@@ -7,6 +7,7 @@ import {
   noteLink,
   readFile,
   unlock,
+  writeFile,
   writeNote,
 } from './helpers'
 import { startServer } from './server'
@@ -52,6 +53,7 @@ test('commencer directement sur un serveur encore vide', async ({ page }) => {
   await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
   await page.getByLabel("Jeton d'accès").fill('jeton')
   await page.getByRole('button', { name: 'Continuer' }).click()
+  await page.getByRole('button', { name: 'Commencer ici' }).click()
   await finishCreation(page)
   await expect(badge(page)).toContainText('Sur un serveur')
   await expect(badge(page)).toContainText('Synchronisé')
@@ -65,7 +67,7 @@ test('sans chiffrement : lisible, signalé, puis chiffré sans rien perdre', asy
   await page.goto('/')
   await choosePlace(page, 'Sans chiffrement')
   await expect(page.getByRole('note')).toContainText('pourra les lire')
-  await page.getByRole('button', { name: 'Écrire dans un fichier lisible' }).click()
+  await page.getByRole('button', { name: 'Créer un fichier lisible' }).click()
   await expect(badge(page)).toContainText('Non chiffré, dans un fichier')
   expect(await placeOf(page)).toBe('plain')
   await expect(page.getByRole('button', { name: 'Verrouiller' })).toBeHidden()
@@ -85,8 +87,10 @@ test('sans chiffrement : lisible, signalé, puis chiffré sans rien perdre', asy
   await page.getByRole('button', { name: 'Continuer' }).click()
   await page.getByLabel("Je l'ai rangée en lieu sûr").check()
   await page.getByRole('button', { name: 'Chiffrer mes notes' }).click()
-  await expect(page.getByText('Rebranche maintenant la synchro.')).toBeVisible()
-  expect(await placeOf(page)).toBe('device')
+  await expect(page.getByText('Notes chiffrées.')).toBeVisible()
+  expect(await placeOf(page)).toBe('file')
+  // La copie synchronisée est remplacée, elle aussi.
+  expect(await fileText(page)).not.toContain('motvisible')
   expect(await storedText(page)).not.toContain('motvisible')
 
   await page.goto('/')
@@ -101,4 +105,26 @@ test('sans chiffrement : lisible, signalé, puis chiffré sans rien perdre', asy
   await expect(badge(page).or(page.locator('main button.badge'))).toContainText('Non chiffré')
   await page.goto('/')
   await expect(noteLink(page, 'Recette')).toBeVisible()
+  await expect.poll(() => fileText(page)).toContain('motvisible')
+})
+
+test('un coffre lisible trouvé là où on en attend un chiffré ne s’ouvre pas sans accord', async ({
+  page,
+  browser,
+}) => {
+  await fakeFilePicker(page)
+  await page.goto('/')
+  await choosePlace(page, 'Sans chiffrement')
+  await page.getByRole('button', { name: 'Créer un fichier lisible' }).click()
+  await expect(badge(page)).toContainText('Synchronisé')
+
+  const other = await (await browser.newContext()).newPage()
+  await fakeFilePicker(other)
+  await other.goto('/')
+  await writeFile(other, await readFile(page))
+  await choosePlace(other, 'Dans un fichier chiffré')
+  await other.getByRole('button', { name: 'Ouvrir un fichier existant' }).click()
+  await expect(other.getByRole('note')).toContainText('ne les ouvre pas')
+  await other.getByRole('button', { name: 'Ouvrir quand même' }).click()
+  await expect(badge(other)).toContainText('Non chiffré, dans un fichier')
 })

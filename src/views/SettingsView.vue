@@ -81,7 +81,11 @@ const markdownPicker = useTemplateRef('markdownPicker')
 const exportVault = () =>
   attempt(async () => {
     const bytes = await encodeVault(vault.local().key, vault.content())
-    download(`notes-${today()}.coffre`, bytes, 'application/octet-stream')
+    download(
+      vault.encrypted ? `notes-${today()}.coffre` : `notes-lisibles-${today()}.txt`,
+      bytes,
+      'application/octet-stream',
+    )
   })
 
 function exportMarkdown() {
@@ -108,7 +112,9 @@ function importVault(event: Event) {
     else if (header.vaultId !== vault.header!.vaultId || !vault.encrypted) {
       const passphrase = await askText({
         title: 'Un autre coffre',
-        message: 'Ses notes seront ajoutées aux tiennes.',
+        message: vault.encrypted
+          ? 'Ses notes seront ajoutées aux tiennes.'
+          : 'Ses notes seront ajoutées aux tiennes, et deviendront lisibles comme elles : ici, rien n’est chiffré.',
         label: 'Phrase secrète de ce coffre',
         action: 'Importer',
         type: 'password',
@@ -159,14 +165,6 @@ async function changePassphrase(next: string) {
 const newRecoveryKey = ref('')
 let finishEncryption: () => Promise<void>
 
-/** Le coffre change d'identité : l'ancienne copie n'est plus la sienne, on la débranche. */
-async function switchVault(convert: () => Promise<void>, done: string) {
-  const { place } = sync
-  await sync.disconnect()
-  await convert()
-  showToast(place ? `${done} Rebranche maintenant la synchro.` : done)
-}
-
 const prepareEncryption = (passphrase: string) =>
   attempt(async () => {
     const prepared = await vault.encrypt(passphrase)
@@ -176,19 +174,25 @@ const prepareEncryption = (passphrase: string) =>
 
 const encrypt = () =>
   attempt(async () => {
-    await switchVault(finishEncryption, 'Notes chiffrées.')
+    await sync.switchVault(finishEncryption)
+    showToast('Notes chiffrées.')
     newRecoveryKey.value = ''
   })
 
 async function removeEncryption() {
   const sure = await confirmAction({
     title: 'Ne plus chiffrer tes notes ?',
-    message:
-      'Toute personne qui a accès à cet appareil pourra les lire. La synchro sera débranchée ; la copie chiffrée reste où elle est.',
+    message: sync.kind
+      ? 'Toute personne qui a accès à cet appareil, ou à la copie synchronisée, pourra les lire. Tes autres appareils devront rouvrir les notes.'
+      : 'Toute personne qui a accès à cet appareil pourra les lire.',
     action: 'Enlever le chiffrement',
     danger: true,
   })
-  if (sure) await attempt(() => switchVault(vault.removeEncryption, 'Chiffrement enlevé.'))
+  if (!sure) return
+  await attempt(async () => {
+    await sync.switchVault(vault.removeEncryption)
+    showToast('Chiffrement enlevé.')
+  })
 }
 
 async function erase() {
@@ -208,6 +212,7 @@ async function erase() {
 <template>
   <main v-if="newRecoveryKey" class="alone">
     <RecoveryKey :recovery-key="newRecoveryKey" action="Chiffrer mes notes" :busy @done="encrypt" />
+    <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
   </main>
   <main v-else>
     <header>
@@ -292,7 +297,9 @@ async function erase() {
       <h2>Sauvegardes</h2>
       <p class="hint">
         {{
-          vault.encrypted ? 'Le coffre est chiffré et contient tout.' : 'Le coffre contient tout.'
+          vault.encrypted
+            ? 'Le coffre est chiffré et contient tout.'
+            : "Le coffre contient tout, et n'importe qui peut le lire."
         }}
         Le Markdown se lit avec n'importe quelle app : garde-le en lieu sûr.
       </p>
@@ -377,8 +384,8 @@ async function erase() {
       <details v-else>
         <summary>Chiffrer mes notes</summary>
         <p class="hint">
-          Une ancienne copie lisible, dans un fichier ou sur un serveur, le restera : pense à la
-          supprimer.
+          La copie synchronisée sera chiffrée aussi, et tes autres appareils devront rouvrir les
+          notes. Une sauvegarde lisible faite avant le restera : pense à la supprimer.
         </p>
         <NewPassphrase action="Continuer" :busy @submit="prepareEncryption" />
       </details>

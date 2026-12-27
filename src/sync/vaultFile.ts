@@ -82,10 +82,16 @@ export async function decodeVault(key: VaultKey, bytes: Bytes): Promise<VaultCon
   if ((key === NO_ENCRYPTION) !== isPlain(first.header)) throw new DamagedDataError()
   if (key === NO_ENCRYPTION && (await sha256(body)) !== first.sha256) throw new DamagedDataError()
   const opened = await open(key, body, first.header.vaultId)
+  let content: VaultContent
   try {
     const json = key === NO_ENCRYPTION ? opened : await gunzip(opened)
-    return JSON.parse(fromUtf8(json)) as VaultContent
+    content = JSON.parse(fromUtf8(json)) as VaultContent
   } catch {
     throw new DamagedDataError()
   }
+  // Cet en-tête sera adopté tel quel : il doit désigner le même coffre, chiffré de la même façon.
+  const { header } = content
+  if (header?.vaultId !== first.header.vaultId || isPlain(header) !== isPlain(first.header))
+    throw new DamagedDataError()
+  return content
 }

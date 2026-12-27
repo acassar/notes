@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
-import { OtherVaultError, SyncEngine } from '@/sync/engine'
+import { OtherVaultError, ReplacedVaultError, SyncEngine } from '@/sync/engine'
 import { askPermission, FileProvider } from '@/sync/fileProvider'
 import {
   PermissionNeededError,
@@ -39,6 +39,12 @@ export function explainSyncError(error: unknown): { status: SyncStatus; message:
     return { status: 'waiting', message: 'Un autre appareil écrit en même temps. Nouvel essai.' }
   if (error instanceof DamagedDataError)
     return { status: 'damaged', message: 'Le coffre distant est vide ou abîmé.' }
+  if (error instanceof ReplacedVaultError)
+    return {
+      status: 'error',
+      message:
+        'Le chiffrement a été changé depuis un autre appareil. Enregistre une sauvegarde, puis efface les notes de cet appareil et rouvre-les.',
+    }
   if (error instanceof OtherVaultError)
     return { status: 'error', message: "C'est le coffre d'un autre jeu de notes." }
   if (error instanceof NotAVaultError)
@@ -60,7 +66,9 @@ export const useSyncStore = defineStore('sync', () => {
   const place = ref('')
 
   let engine: SyncEngine | null = null
+  let provider: SyncProvider | null = null
   let handle: FileSystemFileHandle | null = null
+  let server: ServerSettings | null = null
   let running: Promise<void> | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -89,14 +97,17 @@ export const useSyncStore = defineStore('sync', () => {
     return running
   }
 
-  function attach(provider: SyncProvider, established: boolean) {
-    engine = new SyncEngine(provider, vault.local(), established)
+  function attach(chosen: SyncProvider, established: boolean) {
+    provider = chosen
+    engine = new SyncEngine(chosen, vault.local(), established)
   }
 
   function detach() {
     clearTimeout(timer)
     engine = null
+    provider = null
     handle = null
+    server = null
     kind.value = null
     place.value = ''
     status.value = 'off'
@@ -104,9 +115,13 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync.value = null
   }
 
-  async function sealSettings(settings: ServerSettings) {
-    return seal(vault.local().key, utf8(JSON.stringify(settings)), 'serveur')
-  }
+  const currentTarget = async (): Promise<StoredTarget> =>
+    handle
+      ? { kind: 'file', handle }
+      : {
+          kind: 'server',
+          sealed: await seal(vault.local().key, utf8(JSON.stringify(server)), 'serveur'),
+        }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
   async function connectFile(chosen: FileSystemFileHandle, established = false) {
@@ -117,29 +132,49 @@ export const useSyncStore = defineStore('sync', () => {
     place.value = chosen.name
     attach(new FileProvider(chosen), established)
     await run({ full: true })
-    return keepIfWorking({ kind: 'file', handle: chosen })
+    return keepIfWorking()
   }
 
   async function connectServer(settings: ServerSettings, established = false) {
     detach()
+    server = settings
     kind.value = 'server'
     place.value = settings.url
     attach(new ServerProvider(settings), established)
     await run({ full: true })
-    return keepIfWorking({ kind: 'server', sealed: await sealSettings(settings) })
+    return keepIfWorking()
   }
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
-  async function keepIfWorking(target: StoredTarget) {
+  async function keepIfWorking() {
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
-      await setMeta('target', target)
+      await setMeta('target', await currentTarget())
       return true
     }
     detach()
     await deleteMeta('target')
     message.value = failure.message
     return false
+  }
+
+  /** Change le chiffrement, puis remplace la copie distante par le nouveau coffre. */
+  async function switchVault(convert: () => Promise<void>) {
+    if (!provider) return convert()
+    // La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient.
+    await run({ full: true })
+    if (status.value !== 'ok')
+      throw new ProviderError(
+        "La synchro doit d'abord aboutir. Réessaie quand le disque ou le serveur répond, ou débranche-la.",
+      )
+    engine = null
+    try {
+      await convert()
+    } finally {
+      attach(provider, true)
+    }
+    await setMeta('target', await currentTarget())
+    await run({ full: true })
   }
 
   async function disconnect() {
@@ -166,6 +201,7 @@ export const useSyncStore = defineStore('sync', () => {
       const settings = JSON.parse(
         fromUtf8(await open(vault.local().key, target.sealed, 'serveur')),
       ) as ServerSettings
+      server = settings
       place.value = settings.url
       attach(new ServerProvider(settings), true)
     }
@@ -209,6 +245,7 @@ export const useSyncStore = defineStore('sync', () => {
     run,
     connectFile,
     connectServer,
+    switchVault,
     disconnect,
     reconnect,
   }

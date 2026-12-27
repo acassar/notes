@@ -14,7 +14,16 @@ import { askPermission, canPickFiles, pickFile } from '@/sync/fileProvider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, readHeader } from '@/sync/vaultFile'
 
-type Step = 'start' | 'file' | 'server' | 'plain' | 'create' | 'recovery' | 'open'
+type Step =
+  | 'start'
+  | 'file'
+  | 'server'
+  | 'plain'
+  | 'create'
+  | 'recovery'
+  | 'open'
+  | 'open-plain'
+  | 'new-on-server'
 
 const vault = useVaultStore()
 const sync = useSyncStore()
@@ -24,6 +33,9 @@ const problem = ref('')
 
 /** Où brancher la synchro une fois le coffre ouvert ; vide : nulle part. */
 let target: { handle?: FileSystemFileHandle; server?: ServerSettings } = {}
+
+/** Vrai si on a choisi, en connaissance de cause, de ne pas chiffrer. */
+let plain = false
 
 const FIRST_STEP: Record<Place, Step> = {
   device: 'create',
@@ -39,6 +51,7 @@ function go(next: Step) {
 
 function choose(place: Place) {
   target = {}
+  plain = false
   go(FIRST_STEP[place])
 }
 
@@ -110,11 +123,11 @@ let found: Bytes
 const passphrase = ref('')
 const picker = useTemplateRef('picker')
 
-async function use(bytes: Bytes) {
+function use(bytes: Bytes) {
   found = bytes
   passphrase.value = ''
-  if (isPlain(readHeader(bytes))) await openFound()
-  else go('open')
+  // Quelqu'un a pu déposer là un coffre lisible : on ne l'ouvre jamais sans le dire.
+  go(isPlain(readHeader(bytes)) ? 'open-plain' : 'open')
 }
 
 const chooseFile = () =>
@@ -123,7 +136,7 @@ const chooseFile = () =>
     const handle = await pickFile('open')
     if (!handle) return
     target = { handle }
-    await use(new Uint8Array(await (await handle.getFile()).arrayBuffer()))
+    use(new Uint8Array(await (await handle.getFile()).arrayBuffer()))
   })
 
 const readPicked = (event: Event) =>
@@ -131,7 +144,7 @@ const readPicked = (event: Event) =>
     const input = event.target as HTMLInputElement
     const file = input.files?.[0]
     target = {}
-    if (file) await use(new Uint8Array(await file.arrayBuffer()))
+    if (file) use(new Uint8Array(await file.arrayBuffer()))
     input.value = ''
   })
 
@@ -140,9 +153,22 @@ const reachServer = (server: ServerSettings) =>
   attempt(async () => {
     const remote = await new ServerProvider(server).read()
     target = { server }
-    if (remote.status === 'data') await use(remote.bytes)
-    else go('create')
+    if (remote.status === 'data') use(remote.bytes)
+    else go('new-on-server')
   })
+
+const createOnServer = () =>
+  plain
+    ? attempt(async () => {
+        await vault.createPlain()
+        await connectTarget(false)
+      })
+    : go('create')
+
+function choosePlainServer() {
+  plain = true
+  go('server')
+}
 
 async function openFound() {
   // Demandé avant le déverrouillage : l'accord du navigateur exige un clic tout récent.
@@ -157,7 +183,12 @@ async function openFound() {
 <template>
   <main>
     <div class="card">
-      <button v-if="step !== 'start' && step !== 'recovery'" class="back" @click="go('start')">
+      <button
+        v-if="step !== 'start' && step !== 'recovery'"
+        class="back"
+        :disabled="busy"
+        @click="go('start')"
+      >
         <ArrowLeft :size="18" /> Retour
       </button>
 
@@ -223,7 +254,32 @@ async function openFound() {
           Garder sur cet appareil
         </button>
         <button v-if="canPickFiles()" class="button" :disabled="busy" @click="createPlain('file')">
-          Écrire dans un fichier lisible
+          Créer un fichier lisible
+        </button>
+        <button class="button" :disabled="busy" @click="chooseFile">
+          Ouvrir un fichier existant
+        </button>
+        <button class="button" :disabled="busy" @click="choosePlainServer">Sur un serveur</button>
+        <input ref="picker" type="file" hidden @change="readPicked" />
+      </template>
+
+      <template v-else-if="step === 'new-on-server'">
+        <h1>Il n'y a pas encore de notes ici</h1>
+        <p>Si tu en attendais, vérifie l'adresse. Sinon, on peut y commencer un nouveau coffre.</p>
+        <button class="button primary" :disabled="busy" @click="createOnServer">
+          Commencer ici
+        </button>
+        <button class="button" :disabled="busy" @click="go('server')">Corriger l'adresse</button>
+      </template>
+
+      <template v-else-if="step === 'open-plain'">
+        <h1>Ces notes ne sont pas chiffrées</h1>
+        <p class="warning" role="note">
+          Toute personne qui a accès à cet endroit peut les lire, et pourra lire ce que tu y
+          ajouteras. Si tu t'attendais à des notes chiffrées, ne les ouvre pas.
+        </p>
+        <button class="button" :disabled="busy" @click="attempt(openFound)">
+          Ouvrir quand même
         </button>
       </template>
 

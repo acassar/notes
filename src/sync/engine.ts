@@ -17,6 +17,8 @@ export interface LocalVault {
 }
 
 export class OtherVaultError extends Error {}
+/** Le coffre distant a changé de chiffrement depuis un autre appareil. */
+export class ReplacedVaultError extends OtherVaultError {}
 
 const MAX_ATTEMPTS = 5
 
@@ -79,7 +81,15 @@ export class SyncEngine {
   private async absorb(bytes: Parameters<typeof decodeVault>[1], repair: boolean) {
     let remote
     try {
-      if (readHeader(bytes).vaultId !== this.local.header().vaultId) throw new OtherVaultError()
+      const theirs = readHeader(bytes)
+      const ours = this.local.header()
+      if (theirs.vaultId !== ours.vaultId) {
+        // L'ancienne forme de ce même coffre : tout son contenu est déjà ici, on la remplace.
+        if (ours.replaces?.includes(theirs.vaultId)) return true
+        throw theirs.replaces?.includes(ours.vaultId)
+          ? new ReplacedVaultError()
+          : new OtherVaultError()
+      }
       remote = await decodeVault(this.local.key, bytes)
     } catch (error) {
       if (repair && !(error instanceof OtherVaultError)) return true

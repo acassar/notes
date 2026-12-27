@@ -8,7 +8,7 @@ import {
   type VaultHeader,
 } from '@/crypto/vault'
 import type { Item, Notebook } from '@/model/items'
-import { OtherVaultError, SyncEngine, type LocalVault } from '../engine'
+import { OtherVaultError, ReplacedVaultError, SyncEngine, type LocalVault } from '../engine'
 import { RemoteChangedError, type SyncProvider } from '../provider'
 import { NotAVaultError, readHeader } from '../vaultFile'
 
@@ -169,6 +169,22 @@ describe('synchro', () => {
 
     remote.put(new TextEncoder().encode('une lettre\nà mamie') as Bytes)
     await expect(new Device('d', remote).engine.sync()).rejects.toBeInstanceOf(NotAVaultError)
+  })
+
+  it('remplace son ancienne forme, et prévient les appareils restés sur elle', async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    a.add('un')
+    await a.engine.sync()
+    await b.engine.sync()
+    const next = await createVault('autre phrase')
+    a.key = next.key
+    a.own = { ...next.header, replaces: [header.vaultId] }
+    await a.engine.sync({ full: true })
+    expect(readHeader(remote.bytes!).vaultId).toBe(next.header.vaultId)
+    await expect(b.engine.sync()).rejects.toBeInstanceOf(ReplacedVaultError)
+    expect(b.names()).toEqual(['un'])
   })
 
   it("refuse le coffre de quelqu'un d'autre, même pour réparer", async () => {

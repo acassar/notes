@@ -75,8 +75,9 @@ src/
 - **Chiffrement.** Une clé maîtresse aléatoire chiffre tout en AES-256-GCM. La phrase secrète (via
   Argon2id, 64 Mio) et la clé de secours chiffrent chacune cette clé maîtresse. Changer de phrase ne
   change pas la clé maîtresse : une ancienne copie du coffre s'ouvre encore avec l'ancienne phrase.
-- **Sans chiffrement.** Même code, avec la valeur `NO_ENCRYPTION` à la place de la clé. Chiffrer
-  après coup crée un nouveau coffre : une ancienne copie lisible le reste, à supprimer à la main.
+- **Sans chiffrement.** Même code, avec la valeur `NO_ENCRYPTION` à la place de la clé. Changer
+  d'avis crée un nouveau coffre, qui remplace la copie synchronisée. Les autres appareils doivent
+  alors rouvrir les notes.
 - **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre, les réglages d'Argon2id, la
   taille. Sur l'appareil, en plus : le nombre d'éléments et leurs tailles.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
