@@ -85,9 +85,13 @@ server/      serveur de synchro, sans dépendance, lancé tel quel par Node
   d'avis crée un nouveau coffre, qui remplace la copie synchronisée. Les autres appareils doivent
   alors rouvrir les notes.
 - **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre, les réglages d'Argon2id, la
-  taille. Sur l'appareil, en plus : le nombre d'éléments et leurs tailles.
+  taille. Sur l'appareil, en plus : le nombre d'éléments, leurs tailles,
+  lesquels attendent la synchro, et la date de la dernière.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
   même note sans se voir, la plus récente garde sa place et l'autre devient une « copie en conflit ».
+- **Serveur éteint ou disque absent.** Tout reste enregistré ici. L'app affiche « En attente », le
+  nombre de notes à envoyer et la date de la dernière synchro, même après une fermeture. Elle
+  réessaie chaque minute tant qu'elle est à l'écran.
 - **Ajouter un moyen de synchro.** Implémenter `SyncProvider` (`read` et `write`). Pour écrire un
   autre serveur, voir [docs/protocole-serveur.md](docs/protocole-serveur.md).
 - **Tout voyage à chaque synchro.** C'est simple et solide pour du texte. Les images sont réduites à

@@ -47,7 +47,15 @@ const state = computed(() => {
   if (sync.status === 'syncing') return 'Synchro en cours…'
   if (sync.status === 'ok' && sync.lastSync)
     return `Tout est à jour. Dernière synchro : ${fullDate(sync.lastSync)}.`
-  return sync.message
+  const parts = [sync.message]
+  if (sync.hasUnsent) parts.push(`Il reste ${sync.unsentText}. En attendant, tout est gardé ici.`)
+  else if (sync.status === 'waiting') parts.push('Rien à envoyer.')
+  parts.push(
+    sync.lastSync
+      ? `Dernière synchro : ${fullDate(sync.lastSync)}.`
+      : 'Aucune synchro réussie pour le moment.',
+  )
+  return parts.join(' ')
 })
 
 const confirmExposure = () =>
@@ -248,14 +256,21 @@ async function removeEncryption() {
 }
 
 async function erase() {
+  const kept = vault.encrypted
+    ? `Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ${sync.kind === 'server' ? 'ton lien de connexion et ' : ''}ta phrase secrète.`
+    : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.'
+  let message = kept
+  if (sync.kind === null)
+    message =
+      "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
+  else if (sync.nothingThere)
+    message =
+      "Attention, la copie synchronisée n'est pas à jour ou pas lisible : sans sauvegarde, tes notes seront perdues pour toujours."
+  else if (sync.hasUnsent)
+    message = `Attention, il reste ${sync.unsentText} : ce qui n'est pas encore synchronisé sera perdu. ${kept}`
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',
-    message:
-      sync.kind === null
-        ? "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
-        : vault.encrypted
-          ? `Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ${sync.kind === 'server' ? 'ton lien de connexion et ' : ''}ta phrase secrète.`
-          : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.',
+    message,
     action: 'Tout effacer ici',
     danger: true,
   })

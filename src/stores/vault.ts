@@ -27,6 +27,7 @@ import {
   historyRange,
   setMeta,
   type PreviousVault,
+  type SentHeader,
   type StoredTarget,
 } from '@/storage/db'
 import type { LocalVault } from '@/sync/engine'
@@ -60,6 +61,19 @@ export const useVaultStore = defineStore('vault', () => {
   const encrypted = computed(() => !header.value || !isPlain(header.value))
   const remembered = ref(false)
   const items = shallowReactive(new Map<string, Item>())
+  /** Éléments modifiés ici et pas encore arrivés dans la copie synchronisée. */
+  const unsent = shallowReactive(new Set<string>())
+  const sentHeader = ref<SentHeader>()
+  /** La copie synchronisée est restée à l'ancien chiffrement : rien de ce coffre n'y est. */
+  const replacementUnsent = computed(
+    () => !!sentHeader.value && sentHeader.value.vaultId !== header.value?.vaultId,
+  )
+  const hasUnsent = computed(
+    () =>
+      unsent.size > 0 ||
+      replacementUnsent.value ||
+      (!!sentHeader.value && sentHeader.value.updatedAt < header.value!.updatedAt),
+  )
   /** Augmente à chaque modification locale : la synchro s'y accroche. */
   const revision = ref(0)
 
@@ -107,17 +121,54 @@ export const useVaultStore = defineStore('vault', () => {
   const sealJson = (withKey: VaultKey, value: unknown, context: string) =>
     seal(withKey, utf8(JSON.stringify(value)), context)
 
-  const saveItems = (changed: Item[]) =>
+  /** Enregistrée avec l'élément : une fermeture brutale ne peut pas séparer les deux. */
+  const unsentMark = (id: string) => (unsent.has(id) ? { unsent: true as const } : {})
+
+  function saveItems(changed: Item[]) {
+    const marks = new Map(changed.map(({ id }) => [id, unsentMark(id)]))
     enqueue(async (withKey) => {
       const rows = await Promise.all(
         changed.map(async (item) => ({
           id: item.id,
           sealed: await sealJson(withKey, item, item.id),
+          ...marks.get(item.id),
         })),
       )
       const tx = (await database()).transaction('items', 'readwrite')
       await Promise.all([...rows.map((row) => tx.store.put(row)), tx.done])
     })
+  }
+
+  function markSent({ vaultId, updatedAt }: VaultHeader, sent: Item[]) {
+    const known = sentHeader.value
+    const headerMoved = known?.vaultId !== vaultId || known.updatedAt !== updatedAt
+    if (headerMoved) sentHeader.value = { vaultId, updatedAt }
+    // Un élément modifié pendant l'envoi n'est plus le même objet : il reste à envoyer.
+    const ids = sent
+      .filter((item) => unsent.has(item.id) && items.get(item.id) === item)
+      .map((item) => item.id)
+    if (!ids.length && !headerMoved) return
+    for (const id of ids) unsent.delete(id)
+    // Hors de `enqueue` : ce ménage ne dit rien de l'enregistrement des notes, il ne doit ni lever
+    // ni effacer son alerte. S'il échoue, des notes seront seulement signalées pour rien.
+    const clean = async () => {
+      if (headerMoved) await setMeta('sentHeader', { vaultId, updatedAt })
+      if (storageFailed.value) return
+      const tx = (await database()).transaction('items', 'readwrite')
+      for (const id of ids) {
+        const row = await tx.store.get(id)
+        if (row) await tx.store.put({ id, sealed: row.sealed })
+      }
+      await tx.done
+    }
+    queue = queue.then(clean).catch((error) => console.error(error))
+  }
+
+  /** La synchro est débranchée : ce qu'on savait de l'autre copie ne vaut plus. */
+  async function forgetSent() {
+    sentHeader.value = undefined
+    await deleteMeta('sentHeader')
+  }
 
   const saveHeader = (next: VaultHeader) => {
     header.value = next
@@ -149,7 +200,10 @@ export const useVaultStore = defineStore('vault', () => {
   })
 
   function commit(...changed: Item[]) {
-    for (const item of changed) items.set(item.id, item)
+    for (const item of changed) {
+      items.set(item.id, item)
+      unsent.add(item.id)
+    }
     revision.value++
     saveItems(changed)
   }
@@ -275,7 +329,8 @@ export const useVaultStore = defineStore('vault', () => {
   // --- Synchro et sauvegardes --------------------------------------------------------------
 
   /** Range des éléments déjà fusionnés, venus d'une autre copie. */
-  function applyRemote(changed: Item[]) {
+  function applyRemote(changed: Item[], missing: Item[] = []) {
+    for (const item of missing) unsent.add(item.id)
     for (const item of changed) {
       const before = note(item.id)
       if (before && item.type === 'note' && item.doc !== before.doc) snapshot(before)
@@ -294,6 +349,7 @@ export const useVaultStore = defineStore('vault', () => {
     revision: () => revision.value,
     applyRemote,
     adoptHeader: (next) => void saveHeader(next),
+    markSent,
     previousKey: (vaultId) => previousVaults.find((old) => old.vaultId === vaultId)?.key,
     forgetPrevious: () => {
       if (!previousVaults.length) return
@@ -309,7 +365,7 @@ export const useVaultStore = defineStore('vault', () => {
     flushEditors()
     const { changed } = mergeItems(items, imported)
     if (!changed.length) return 0
-    applyRemote(changed)
+    applyRemote(changed, changed)
     revision.value++
     return changed.filter((item) => item.type === 'note').length
   }
@@ -330,12 +386,15 @@ export const useVaultStore = defineStore('vault', () => {
       await setMeta('deviceId', deviceId)
     }
     previousVaults = (await getMeta('previous')) ?? []
+    sentHeader.value = await getMeta('sentHeader')
     const rows = await (await database()).getAll('items')
     const loaded = await Promise.all(
       rows.map(async (row) => JSON.parse(fromUtf8(await open(openedKey, row.sealed, row.id)))),
     )
     items.clear()
     for (const item of loaded as Item[]) items.set(item.id, item)
+    unsent.clear()
+    for (const row of rows) if (row.unsent) unsent.add(row.id)
     status.value = 'open'
     const expired = trash.value.filter((n) => Date.now() - n.trashedAt! > TRASH_DAYS * DAY)
     if (expired.length) purge(expired.map((n) => n.id))
@@ -353,6 +412,7 @@ export const useVaultStore = defineStore('vault', () => {
     }
     key = undefined
     items.clear()
+    unsent.clear()
     lastSnapshot.clear()
   }
 
@@ -435,6 +495,7 @@ export const useVaultStore = defineStore('vault', () => {
       [...items.values()].map(async (item) => ({
         id: item.id,
         sealed: await sealJson(nextKey, item, item.id),
+        ...unsentMark(item.id),
       })),
     )
     const past = await Promise.all(
@@ -514,6 +575,7 @@ export const useVaultStore = defineStore('vault', () => {
     await close()
     await eraseEverything()
     header.value = undefined
+    sentHeader.value = undefined
     remembered.value = false
     status.value = 'none'
   }
@@ -525,6 +587,10 @@ export const useVaultStore = defineStore('vault', () => {
     encrypted,
     remembered,
     revision,
+    unsent,
+    replacementUnsent,
+    hasUnsent,
+    forgetSent,
     notes,
     trash,
     notebooks,

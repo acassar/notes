@@ -20,11 +20,19 @@ const DETAILS: Record<SyncStatus, string> = {
   exposes: 'Accord à donner',
   error: 'Synchro en panne',
 }
-const detail = computed(() =>
-  sync.status === 'ok' && sync.lastSync
-    ? `Synchronisé à ${shortDate(sync.lastSync)}`
-    : DETAILS[sync.status],
-)
+const detail = computed(() => {
+  if (sync.status === 'ok' && sync.lastSync) return `Synchronisé à ${shortDate(sync.lastSync)}`
+  if (sync.status !== 'waiting') return DETAILS[sync.status]
+  return sync.kind === 'file' ? 'En attente du fichier' : 'En attente du serveur'
+})
+/** Ce qui manque à la copie synchronisée, et depuis quand. Inutile quand tout va bien. */
+const late = computed(() => {
+  if (['off', 'ok', 'syncing'].includes(sync.status)) return ''
+  const parts = []
+  if (sync.unsentText) parts.push(sync.unsentText)
+  if (sync.lastSync) parts.push(`dernière synchro : ${shortDate(sync.lastSync)}`)
+  return parts.join(', ')
+})
 const needsHelp = computed(() =>
   ['permission', 'damaged', 'exposes', 'error'].includes(sync.status),
 )
@@ -47,6 +55,7 @@ function act() {
     <span class="text">
       <strong>{{ label }}</strong>
       <span class="detail">{{ detail }}</span>
+      <span v-if="late" class="late">{{ late }}</span>
     </span>
   </button>
 </template>
@@ -76,6 +85,10 @@ strong {
   font-weight: 620;
 }
 .detail {
+  color: var(--ink);
+}
+.late {
+  width: 100%;
   color: var(--ink);
 }
 .alert .detail {

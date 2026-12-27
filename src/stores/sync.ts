@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
@@ -20,6 +20,7 @@ import {
 } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
+import { plural } from '@/utils/format'
 import { useVaultStore, type TargetFor } from './vault'
 
 export type SyncStatus =
@@ -38,6 +39,8 @@ export type SyncStatus =
 
 const AFTER_EDIT = 5_000
 const POLL_EVERY = 60_000
+/** Une machine éteinte ne refuse pas la connexion, elle se tait : on le dit sans attendre l'échec. */
+const SLOW = 5_000
 /** Ce qu'on laisse à une synchro en cours pour finir quand la personne verrouille. */
 const BEFORE_LOCK = 2_000
 
@@ -76,6 +79,20 @@ export const useSyncStore = defineStore('sync', () => {
   const status = ref<SyncStatus>('off')
   const message = ref('')
   const lastSync = ref<number | null>(null)
+  /** Jamais synchronisé, copie distante abîmée ou d'un ancien chiffrement : elle ne garde rien d'ici. */
+  const nothingThere = computed(
+    () => lastSync.value === null || status.value === 'damaged' || vault.replacementUnsent,
+  )
+  const isUnsent = (id: string) => nothingThere.value || vault.unsent.has(id)
+  const unsentNotes = computed(() =>
+    kind.value ? [...vault.notes, ...vault.trash].filter((note) => isUnsent(note.id)).length : 0,
+  )
+  /** Des notes, mais aussi un carnet, une suppression ou une nouvelle phrase secrète. */
+  const hasUnsent = computed(() => kind.value !== null && (nothingThere.value || vault.hasUnsent))
+  const unsentText = computed(() => {
+    if (unsentNotes.value) return `${plural(unsentNotes.value, 'note')} à envoyer`
+    return hasUnsent.value ? 'des changements à envoyer' : ''
+  })
   /** Le dernier branchement a échoué parce qu'il aurait rendu lisible une copie chiffrée. */
   const refusedToExpose = ref(false)
   const kind = ref<StoredTarget['kind'] | null>(null)
@@ -87,6 +104,8 @@ export const useSyncStore = defineStore('sync', () => {
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
   let running: Promise<void> | null = null
+  let queued: Promise<void> | null = null
+  let next: SyncOptions = {}
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -94,23 +113,49 @@ export const useSyncStore = defineStore('sync', () => {
   function run(options: SyncOptions = {}): Promise<void> {
     if (!engine || closing) return Promise.resolve()
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
-    if (running) return running.then(() => run(options))
+    // Une seule attend : elle vaut pour toutes les demandes faites entre-temps.
+    if (running) {
+      for (const name of ['full', 'repair', 'expose'] as const) next[name] ||= options[name]
+      return (queued ??= running.then(() => {
+        const wanted = next
+        next = {}
+        queued = null
+        return run(wanted)
+      }))
+    }
     clearTimeout(timer)
-    status.value = 'syncing'
+    // Serveur éteint : un essai automatique peut durer une minute, « En attente » reste affiché.
+    if (status.value !== 'waiting' || options.full) status.value = 'syncing'
     const current = engine
+    const slow = setTimeout(() => {
+      if (engine !== current) return
+      status.value = 'waiting'
+      message.value = "Pas de réponse pour l'instant."
+    }, SLOW)
+    // L'autre bout répond : un long transfert n'est pas une panne.
+    provider!.onContact = () => {
+      clearTimeout(slow)
+      if (engine === current) status.value = 'syncing'
+    }
     running = current
       .sync(options)
-      .then(() => {
+      .then(async () => {
+        // Débranché entre-temps : ce résultat ne concerne plus personne.
+        if (engine !== current) return
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
+        // La synchro a réussi, même si sa date ne peut pas être gardée.
+        await setMeta('lastSync', lastSync.value).catch((error) => console.error(error))
       })
       .catch((error) => {
+        if (engine !== current) return
         const explained = explainSyncError(error)
         status.value = explained.status
         message.value = explained.message
       })
       .finally(() => {
+        clearTimeout(slow)
         running = null
       })
     return running
@@ -123,6 +168,8 @@ export const useSyncStore = defineStore('sync', () => {
 
   function detach() {
     clearTimeout(timer)
+    // Un accord donné pour cette copie ne vaut pas pour la prochaine.
+    next = {}
     engine = null
     provider = null
     handle = null
@@ -142,6 +189,12 @@ export const useSyncStore = defineStore('sync', () => {
           kind: 'server',
           sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
         }
+
+  async function forgetTarget() {
+    await deleteMeta('target')
+    await deleteMeta('lastSync')
+    await vault.forgetSent()
+  }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
   async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
@@ -176,7 +229,7 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     }
     detach()
-    await deleteMeta('target')
+    await forgetTarget()
     message.value = failure.message
     refusedToExpose.value = failure.status === 'exposes'
     return false
@@ -217,9 +270,10 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function disconnect() {
-    await running
+    provider?.cancel?.()
+    // Sans attendre la synchro en cours : son résultat est ignoré, et le disque peut ne pas répondre.
     detach()
-    await deleteMeta('target')
+    await forgetTarget()
   }
 
   /** À appeler depuis un clic : le navigateur ne redonne l'accès que sur un geste. */
@@ -231,6 +285,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function resume() {
     const target = await getMeta('target')
     if (!target || engine) return
+    lastSync.value = (await getMeta('lastSync')) ?? null
     kind.value = target.kind
     if (target.kind === 'file') {
       handle = target.handle
@@ -249,11 +304,13 @@ export const useSyncStore = defineStore('sync', () => {
 
   function schedule() {
     clearTimeout(timer)
-    if (engine) timer = setTimeout(() => void run(), AFTER_EDIT)
+    // Pendant un essai qui traîne, une seule synchro attend son tour, pas une par frappe.
+    if (engine)
+      timer = setTimeout(() => void (running ? running.then(schedule) : run()), AFTER_EDIT)
   }
 
   // Un contenu à réparer ou un accès à redonner attend une personne : inutile d'insister.
-  const canRetry = () => engine && ['ok', 'waiting'].includes(status.value)
+  const canRetry = () => engine && !running && ['ok', 'waiting'].includes(status.value)
 
   watch(() => vault.revision, schedule)
   watch(
@@ -284,6 +341,11 @@ export const useSyncStore = defineStore('sync', () => {
     status,
     message,
     lastSync,
+    isUnsent,
+    unsentNotes,
+    nothingThere,
+    hasUnsent,
+    unsentText,
     kind,
     place,
     link,

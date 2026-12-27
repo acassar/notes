@@ -12,8 +12,11 @@ export interface LocalVault {
   items(): ReadonlyMap<string, Item>
   /** Augmente à chaque modification faite ici. */
   revision(): number
-  applyRemote(items: Item[]): void
+  /** `missing` : ceux que la copie distante n'a pas sous cette forme, à lui renvoyer. */
+  applyRemote(items: Item[], missing: Item[]): void
   adoptHeader(header: VaultHeader): void
+  /** La copie distante contient cet en-tête et ces éléments, tels quels. */
+  markSent(header: VaultHeader, items: Item[]): void
   /** Clé d'une ancienne forme de ce coffre, tant que sa copie distante n'a pas été remplacée. */
   previousKey(vaultId: string): VaultKey | undefined
   /** La copie distante est à jour : les anciennes formes ne doivent plus être acceptées. */
@@ -89,6 +92,7 @@ export class SyncEngine {
       expected = remote.version
       const remoteIsBehind = await this.absorb(remote.bytes, repair)
       if (!remoteIsBehind) {
+        this.local.markSent(this.local.header(), [...this.local.items().values()])
         this.known = { version: remote.version, revision: this.local.revision() }
         return
       }
@@ -97,8 +101,22 @@ export class SyncEngine {
     // La révision est notée avant l'écriture : ce qui est tapé pendant partira au tour suivant.
     const revision = this.local.revision()
     const items = [...this.local.items().values()]
-    const bytes = await encodeVault(this.local.key, { header: this.local.header(), items })
+    const header = this.local.header()
+    const bytes = await encodeVault(this.local.key, { header, items })
     this.known = { version: await this.provider.write(bytes, expected), revision }
+    this.local.markSent(header, items)
+  }
+
+  private merge(theirs: Item[]) {
+    const { changed, remoteIsBehind } = mergeItems(this.local.items(), theirs)
+    // La fusion reprend tels quels les éléments distants ; les autres viennent d'un conflit.
+    const known = new Set(theirs)
+    if (changed.length)
+      this.local.applyRemote(
+        changed,
+        changed.filter((item) => !known.has(item)),
+      )
+    return remoteIsBehind
   }
 
   /** Fusionne le contenu distant ici ; dit s'il lui manque quelque chose. */
@@ -114,8 +132,7 @@ export class SyncEngine {
           // L'ancienne forme de ce coffre : on prend ce qu'un autre appareil a pu y ajouter, puis
           // on la remplace.
           const old = await decodeVault(previous, bytes)
-          const { changed } = mergeItems(this.local.items(), old.items)
-          if (changed.length) this.local.applyRemote(changed)
+          this.merge(old.items)
           return true
         }
         throw theirs.replaces?.includes(ours.vaultId)
@@ -130,8 +147,7 @@ export class SyncEngine {
       throw error
     }
     // À partir d'ici, plus d'attente : rien ne peut être tapé entre la fusion et l'application.
-    const { changed, remoteIsBehind } = mergeItems(this.local.items(), remote.items)
-    if (changed.length) this.local.applyRemote(changed)
+    const remoteIsBehind = this.merge(remote.items)
     const ours = this.local.header().updatedAt
     if (remote.header.updatedAt > ours) this.local.adoptHeader(remote.header)
     return remoteIsBehind || remote.header.updatedAt < ours

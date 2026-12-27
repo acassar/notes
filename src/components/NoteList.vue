@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { Pin, Star } from '@lucide/vue'
+import { CloudOff, Pin, Star } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import type { Note } from '@/model/items'
 import { plainText } from '@/model/text'
+import { useSyncStore } from '@/stores/sync'
 import { shortDate } from '@/utils/format'
 
 defineProps<{ notes: Note[]; openId?: string }>()
 const route = useRoute()
+const sync = useSyncStore()
+
+/** Juste après une frappe, l'envoi va partir : on ne signale que ce qui est bloqué. */
+const isStuck = (note: Note) =>
+  !['off', 'ok', 'syncing'].includes(sync.status) && sync.isUnsent(note.id)
 
 const preview = (note: Note) => plainText(note.doc).slice(0, 160).replaceAll('\n', ' ')
 </script>
@@ -24,6 +30,12 @@ const preview = (note: Note) => plainText(note.doc).slice(0, 160).replaceAll('\n
           <strong>{{ note.title || 'Sans titre' }}</strong>
           <Pin v-if="note.pinned" :size="14" aria-label="Épinglée" />
           <Star v-if="note.favorite" :size="14" aria-label="Favorite" />
+          <CloudOff
+            v-if="isStuck(note)"
+            class="stuck"
+            :size="14"
+            aria-label="Pas encore synchronisée"
+          />
         </span>
         <span class="preview">{{ preview(note) || 'Note vide' }}</span>
         <span class="meta">
@@ -76,6 +88,9 @@ a.on {
 }
 .title svg {
   color: var(--seal);
+}
+.title .stuck {
+  color: var(--muted);
 }
 .preview {
   color: var(--muted);

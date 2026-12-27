@@ -22,6 +22,8 @@ export interface SyncProvider {
   write(bytes: Bytes, expected: RemoteVersion | null): Promise<RemoteVersion>
   /** Abandonne l'échange en cours et refuse les suivants, pour verrouiller sans attendre le réseau. */
   cancel?(): void
+  /** Appelé dès que l'autre bout répond, même si l'échange dure encore. */
+  onContact?: () => void
 }
 
 export class RemoteChangedError extends Error {}

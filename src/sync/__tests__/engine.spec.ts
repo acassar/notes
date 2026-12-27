@@ -70,7 +70,11 @@ class Device implements LocalVault {
   header = () => this.own
   items = () => this.map
   revision = () => this.count
-  applyRemote = (items: Item[]) => items.forEach((item) => this.map.set(item.id, item))
+  missing: string[] = []
+  applyRemote = (items: Item[], missing: Item[]) => {
+    items.forEach((item) => this.map.set(item.id, item))
+    this.missing = missing.map((item) => item.id)
+  }
   previous?: { vaultId: string; key: VaultKey }
   previousKey = (id: string) => (this.previous?.vaultId === id ? this.previous.key : undefined)
   forgetPrevious = () => void (this.previous = undefined)
@@ -88,6 +92,9 @@ class Device implements LocalVault {
     this.map.set(name, item)
     this.count++
   }
+  sent = new Set<string>()
+  markSent = (_header: VaultHeader, items: Item[]) =>
+    items.forEach((item) => this.map.get(item.id) === item && this.sent.add(item.id))
   names = () => [...this.map.keys()].sort()
 }
 
@@ -145,6 +152,37 @@ describe('synchro', () => {
     const b = new Device('b', remote)
     await b.engine.sync()
     expect(b.names()).toEqual(['pendant', 'un'])
+  })
+
+  it("ne dit envoyé que ce qui est vraiment arrivé dans l'autre copie", async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    a.add('un')
+    remote.beforeWrite = () => {
+      throw new Error('coupure')
+    }
+    await expect(a.engine.sync()).rejects.toThrow('coupure')
+    expect([...a.sent]).toEqual([])
+    remote.beforeWrite = () => a.add('pendant')
+    await a.engine.sync()
+    expect([...a.sent]).toEqual(['un'])
+    // Déjà là-bas, sans rien à écrire : c'est envoyé aussi.
+    const twin = new Device('a', remote)
+    twin.add('un')
+    await twin.engine.sync()
+    expect([...twin.sent]).toEqual(['un'])
+  })
+
+  it("signale ce qu'une fusion a créé ici et que l'autre copie n'a pas", async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    b.add('commun')
+    b.add('de b')
+    await b.engine.sync()
+    a.add('commun')
+    await a.engine.sync()
+    expect(a.missing).toEqual(['commun'])
   })
 
   it('transmet un changement de phrase secrète', async () => {
