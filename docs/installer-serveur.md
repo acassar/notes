@@ -56,14 +56,20 @@ occuper jusqu'à quarante fois la taille du coffre.
 
 ## Effacer l'historique
 
-Si tu as utilisé le serveur sans chiffrement, puis choisi de chiffrer tes notes, les anciennes versions
-restent lisibles sur le serveur. Une fois la synchro à jour sur tous tes appareils, efface-les :
+Deux cas où les anciennes versions gardées par le serveur posent problème :
+
+- tu as utilisé le serveur sans chiffrement, puis choisi de chiffrer : elles restent lisibles ;
+- ta phrase secrète a fuité et tu l'as changée : elles s'ouvrent encore avec l'ancienne.
+
+Une fois la synchro à jour sur tous tes appareils, efface-les :
 
 ```bash
 docker compose exec sync sh -c 'rm -f /data/historique/*'
 ```
 
-Pense aussi aux copies que tu as faites ailleurs.
+Pense aussi aux copies que tu as faites ailleurs. Changer de phrase ne change pas la clé du coffre : si
+quelqu'un a déjà pu copier une ancienne version et connaît l'ancienne phrase, il peut aussi lire la
+suite. Dans ce cas, crée un nouveau coffre et importes-y tes notes en Markdown.
 
 ## Cas particuliers
 

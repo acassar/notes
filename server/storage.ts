@@ -79,9 +79,11 @@ export class VaultStorage {
   private async replace(bytes: Buffer, expected: string | null): Promise<WriteResult> {
     const existing = await this.read()
     if ((existing ? etagOf(existing) : null) !== expected) return { written: false }
+    // Après une purge ou un archivage raté, la version remplacée n'a peut-être pas de copie.
+    if (existing) await this.tryToArchive(existing)
     await this.writeMakingRoom(this.current, bytes)
     // Le coffre est en place : un historique en panne ne doit pas faire croire à un échec.
-    await this.archive(bytes).catch((error) => console.error('Historique non tenu :', error))
+    await this.tryToArchive(bytes)
     return { written: true, etag: etagOf(bytes) }
   }
 
@@ -89,8 +91,13 @@ export class VaultStorage {
     return (await readdir(this.history)).filter((entry) => entry.endsWith('.coffre')).toSorted()
   }
 
+  private async tryToArchive(bytes: Buffer) {
+    await this.archive(bytes).catch((error) => console.error('Historique non tenu :', error))
+  }
+
   private async archive(bytes: Buffer) {
     const latest = (await this.versions()).at(-1)
+    if (latest && bytes.equals(await readFile(join(this.history, latest)))) return
     const name = versionName(latest ? rankOf(latest) + 1 : 1, new Date())
     await this.writeMakingRoom(join(this.history, name), bytes)
     for (const old of outdated(await this.versions())) await rm(join(this.history, old))

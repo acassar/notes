@@ -220,6 +220,16 @@ describe('historique', () => {
     expect(await files()).toHaveLength(5)
   })
 
+  it('garde la version remplacée même si l’historique vient d’être effacé', async () => {
+    const etag = (await create('avant')).headers.get('ETag')!
+    await rm(join(folder, 'historique', (await files())[0]!))
+    await call('PUT', { 'If-Match': etag }, 'après')
+    const contents = (await files()).map((name) =>
+      readFile(join(folder, 'historique', name), 'utf8'),
+    )
+    expect(await Promise.all(contents)).toEqual(['avant', 'après'])
+  })
+
   it('se fie à l’ordre des versions, pas à l’horloge', () => {
     // 40 jours dans le futur, puis l’horloge est remise à l’heure pour 12 envois sur deux jours.
     const dates = [
