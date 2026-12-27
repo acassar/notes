@@ -51,7 +51,7 @@ export const connectionLink = ({ url, token }: ServerSettings) => `${url}#${toke
 
 export function isShared(url: string) {
   try {
-    return new URL(url).pathname.replace(/\/+$/, '') === GUESTS_PATH
+    return new URL(url).pathname.replace(/\/+$/, '').endsWith(GUESTS_PATH)
   } catch {
     return false
   }

@@ -312,9 +312,11 @@ describe('coffres des personnes inscrites', () => {
     expect(await versions()).toHaveLength(1)
 
     // Un dossier supprimé à la main ne bloque pas les autres.
+    const third = vaults.idOf('c'.repeat(64))!
+    await vaults.write(third, Buffer.alloc(400), null)
     await rm(join(folder, 'coffres', alice), { recursive: true })
     const last = await vaults.read(bob)
-    expect(await vaults.write(bob, Buffer.alloc(900), etagOf(last!))).toMatchObject({
+    expect(await vaults.write(bob, Buffer.alloc(1200), etagOf(last!))).toMatchObject({
       written: true,
     })
   })

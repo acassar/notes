@@ -86,12 +86,14 @@ export class GuestVaults {
     const others = () => this.used() - (this.sizes.get(id) ?? 0) - needed
     this.pending += needed
     try {
-      const missing = others() + needed - this.totalBytes
-      if (missing > 0) {
+      const missing = () => others() + needed - this.totalBytes
+      // Avant de conclure, tout remesurer : on a pu faire de la place à la main.
+      if (missing() > 0) for (const other of this.sizes.keys()) await this.measure(other)
+      if (missing() > 0) {
         // Un envoi périmé ne doit rien coûter aux autres.
         const current = await this.read(id)
         if ((current ? etagOf(current) : null) !== expected) return { written: false }
-        const freed = await this.freeFromOthers(id, missing)
+        const freed = await this.freeFromOthers(id, missing())
         // Un coffre qui ne grossit pas passe toujours, en raccourcissant son propre historique.
         if (!freed && needed > (this.sizes.get(id) ?? 0)) throw new NoRoomError()
       }
