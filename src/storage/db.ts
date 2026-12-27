@@ -5,7 +5,12 @@ import type { VaultHeader, VaultKey } from '@/crypto/vault'
 export type StoredTarget =
   | { kind: 'file'; handle: FileSystemFileHandle }
   /** L'adresse et le jeton du serveur, chiffrés avec la clé du coffre. */
-  | { kind: 'server'; sealed: Bytes }
+  | {
+      kind: 'server'
+      sealed: Bytes
+      /** Le coffre n'y est pas encore arrivé : le trouver vide est normal. */
+      pending?: boolean
+    }
 
 export interface PreviousVault {
   vaultId: string

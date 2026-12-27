@@ -3,7 +3,7 @@ import { ref, useTemplateRef } from 'vue'
 import { ArrowLeft, ChevronRight } from '@lucide/vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
-import ServerForm from '@/components/ServerForm.vue'
+import ServerChoice from '@/components/ServerChoice.vue'
 import { PLACES, type Place } from '@/composables/usePlace'
 import { showToast } from '@/composables/useToast'
 import type { Bytes } from '@/crypto/bytes'
@@ -11,6 +11,7 @@ import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/
 import { explainSyncError, useSyncStore } from '@/stores/sync'
 import { useVaultStore } from '@/stores/vault'
 import { askPermission, canPickFiles, pickFile } from '@/sync/fileProvider'
+import { connectionLink, isShared } from '@/sync/homeServer'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, readHeader } from '@/sync/vaultFile'
 
@@ -24,6 +25,7 @@ type Step =
   | 'open'
   | 'open-plain'
   | 'new-on-server'
+  | 'unknown-link'
 
 const vault = useVaultStore()
 const sync = useSyncStore()
@@ -35,7 +37,7 @@ const problem = ref('')
 let target: { handle?: FileSystemFileHandle; server?: ServerSettings } = {}
 
 /** Vrai si on a choisi, en connaissance de cause, de ne pas chiffrer. */
-let plain = false
+const plain = ref(false)
 
 const FIRST_STEP: Record<Place, Step> = {
   device: 'create',
@@ -51,7 +53,8 @@ function go(next: Step) {
 
 function choose(place: Place) {
   target = {}
-  plain = false
+  plain.value = false
+  linkToNote.value = ''
   go(FIRST_STEP[place])
 }
 
@@ -74,13 +77,27 @@ async function connectTarget(established: boolean) {
   const { handle, server } = target
   const connected = handle
     ? await sync.connectFile(handle, established)
-    : !server || (await sync.connectServer(server, established))
-  if (!connected) showToast('Notes ouvertes, mais la synchro reste à régler dans les réglages.')
+    : !server ||
+      (linkToNote.value
+        ? await sync.createOnServer(server)
+        : await sync.connectServer(server, established))
+  if (connected) {
+    if (sync.status === 'waiting')
+      showToast("Le serveur ne répond pas encore. L'app réessaiera toute seule.")
+    return
+  }
+  showToast(
+    linkToNote.value
+      ? 'Tes notes ne sont pas encore sur le serveur, et le lien noté ne sert à rien. Rebranche-le dans les réglages : tu y trouveras le bon.'
+      : 'Notes ouvertes, mais la synchro reste à régler dans les réglages.',
+  )
 }
 
 // --- Nouveau coffre ------------------------------------------------------------------------
 
 const recoveryKey = ref('')
+/** Rempli seulement pour un coffre créé sur le serveur proposé : personne d'autre n'a ce lien. */
+const linkToNote = ref('')
 let finish: () => Promise<void>
 
 // Le sélecteur de fichiers s'ouvre tout de suite : le navigateur l'exige juste après un clic.
@@ -152,14 +169,25 @@ const readPicked = (event: Event) =>
 /** Le serveur dit lui-même s'il faut ouvrir un coffre ou en créer un. */
 const reachServer = (server: ServerSettings) =>
   attempt(async () => {
+    linkToNote.value = ''
     const remote = await new ServerProvider(server).read()
     if (remote.status === 'data') use(remote.bytes)
-    else go('new-on-server')
+    // Un coffre partagé se crée avec un jeton tiré au hasard, jamais avec un lien mal recopié.
+    else go(isShared(server.url) ? 'unknown-link' : 'new-on-server')
     target = { server }
   })
 
+const createOnHome = (server: ServerSettings) =>
+  attempt(async () => {
+    // Pour échouer ici plutôt qu'après avoir fait noter la clé et le lien.
+    await new ServerProvider(server).read()
+    target = { server }
+    linkToNote.value = connectionLink(server)
+    go('create')
+  })
+
 const createOnServer = () =>
-  plain
+  plain.value
     ? attempt(async () => {
         await vault.createPlain()
         await connectTarget(false)
@@ -167,7 +195,7 @@ const createOnServer = () =>
     : go('create')
 
 function choosePlainServer() {
-  plain = true
+  plain.value = true
   go('server')
 }
 
@@ -240,8 +268,13 @@ async function openFound() {
 
       <template v-else-if="step === 'server'">
         <h1>Sur un serveur</h1>
-        <p>S'il contient déjà tes notes, elles s'ouvriront. Sinon, on les y crée.</p>
-        <ServerForm action="Continuer" :busy @submit="reachServer" />
+        <ServerChoice
+          action="Continuer"
+          :busy
+          :encrypted="!plain"
+          @submit="reachServer"
+          @create="createOnHome"
+        />
       </template>
 
       <template v-else-if="step === 'plain'">
@@ -273,6 +306,15 @@ async function openFound() {
         <button class="button" :disabled="busy" @click="go('server')">Corriger l'adresse</button>
       </template>
 
+      <template v-else-if="step === 'unknown-link'">
+        <h1>Aucun coffre à ce lien</h1>
+        <p>
+          Vérifie que tu l'as copié en entier. Tu peux le retrouver dans les réglages d'un appareil
+          déjà connecté.
+        </p>
+        <button class="button primary" @click="go('server')">Corriger le lien</button>
+      </template>
+
       <template v-else-if="step === 'open-plain'">
         <h1>Ces notes ne sont pas chiffrées</h1>
         <p class="warning" role="note">
@@ -293,6 +335,7 @@ async function openFound() {
       <RecoveryKey
         v-else-if="step === 'recovery'"
         :recovery-key
+        :link="linkToNote"
         action="Ouvrir mes notes"
         :busy
         @done="openCreated"

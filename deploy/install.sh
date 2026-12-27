@@ -50,8 +50,36 @@ main() {
     mv .env.new .env
   fi
 
+  signups=${INSCRIPTIONS:-}
+  if [ -z "$signups" ] && ! grep -qs '^INSCRIPTIONS=.' .env; then
+    signups=non
+    # Sans clavier (installation automatique), le serveur reste fermé.
+    if (: </dev/tty) 2>/dev/null; then
+      printf "Laisser toute personne qui ouvre l'app créer son coffre sur ce serveur ? [o/N] " >/dev/tty
+      read -r answer </dev/tty || answer=
+      case $answer in [oO]*) signups=oui ;; esac
+    fi
+  fi
+  if [ -n "$signups" ]; then
+    case $signups in oui | non) ;; *) fail "INSCRIPTIONS doit valoir oui ou non." ;; esac
+    {
+      grep -v '^INSCRIPTIONS=' .env || true
+      echo "INSCRIPTIONS=$signups"
+    } >.env.new
+    mv .env.new .env
+  fi
+
+  # Derrière un autre proxy, c'est lui qui connaît l'adresse des visiteurs.
+  if grep -qs '^SITE_ADDRESS=:' .env && ! grep -qs '^TRUSTED_PROXIES=' .env; then
+    {
+      grep '' .env
+      echo "TRUSTED_PROXIES=private_ranges"
+    } >.env.new
+    mv .env.new .env
+  fi
+
   # Les réglages viennent de .env, pas d'une variable qui traînerait dans le terminal.
-  unset SITE_ADDRESS
+  unset SITE_ADDRESS INSCRIPTIONS
   [ -n "${NOTES_SKIP_PULL:-}" ] || docker compose pull
   docker compose up -d --wait
 
