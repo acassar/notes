@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { showToast } from '@/composables/useToast'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
@@ -12,6 +13,7 @@ import {
 } from '@/sync/engine'
 import { askPermission, FileProvider } from '@/sync/fileProvider'
 import {
+  CancelledError,
   PermissionNeededError,
   ProviderError,
   RemoteChangedError,
@@ -108,6 +110,8 @@ export const useSyncStore = defineStore('sync', () => {
   let next: SyncOptions = {}
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
+  /** Verrouillé avant la fin du premier branchement : il n'a pas été retenu, il faut le dire. */
+  let interrupted = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function run(options: SyncOptions = {}): Promise<void> {
@@ -116,12 +120,16 @@ export const useSyncStore = defineStore('sync', () => {
     // Une seule attend : elle vaut pour toutes les demandes faites entre-temps.
     if (running) {
       for (const name of ['full', 'repair', 'expose'] as const) next[name] ||= options[name]
-      return (queued ??= running.then(() => {
+      if (queued) return queued
+      const mine = running.then(() => {
+        // Oubliée par `detach` pendant l'attente.
+        if (queued !== mine) return
         const wanted = next
         next = {}
         queued = null
         return run(wanted)
-      }))
+      })
+      return (queued = mine)
     }
     clearTimeout(timer)
     // Serveur éteint : un essai automatique peut durer une minute, « En attente » reste affiché.
@@ -137,7 +145,7 @@ export const useSyncStore = defineStore('sync', () => {
       clearTimeout(slow)
       if (engine === current) status.value = 'syncing'
     }
-    running = current
+    const mine = current
       .sync(options)
       .then(async () => {
         // Débranché entre-temps : ce résultat ne concerne plus personne.
@@ -149,16 +157,16 @@ export const useSyncStore = defineStore('sync', () => {
         await setMeta('lastSync', lastSync.value).catch((error) => console.error(error))
       })
       .catch((error) => {
-        if (engine !== current) return
+        if (engine !== current || error instanceof CancelledError) return
         const explained = explainSyncError(error)
         status.value = explained.status
         message.value = explained.message
       })
       .finally(() => {
         clearTimeout(slow)
-        running = null
+        if (running === mine) running = null
       })
-    return running
+    return (running = mine)
   }
 
   function attach(chosen: SyncProvider, established: boolean) {
@@ -170,6 +178,10 @@ export const useSyncStore = defineStore('sync', () => {
     clearTimeout(timer)
     // Un accord donné pour cette copie ne vaut pas pour la prochaine.
     next = {}
+    // Une synchro figée ne doit ni bloquer les suivantes, ni toucher au coffre en revenant.
+    engine?.cancel()
+    running = null
+    queued = null
     engine = null
     provider = null
     handle = null
@@ -204,8 +216,9 @@ export const useSyncStore = defineStore('sync', () => {
     kind.value = 'file'
     place.value = chosen.name
     attach(new FileProvider(chosen), established)
+    const mine = engine
     await run({ full: true, expose })
-    return keepIfWorking()
+    return keepIfWorking(mine)
   }
 
   async function connectServer(settings: ServerSettings, established = false, expose = false) {
@@ -214,15 +227,18 @@ export const useSyncStore = defineStore('sync', () => {
     kind.value = 'server'
     place.value = settings.url
     attach(new ServerProvider(settings), established)
+    const mine = engine
     await run({ full: true, expose })
-    return keepIfWorking()
+    return keepIfWorking(mine)
   }
 
   /** De quoi brancher un autre appareil : à ne copier que sur demande. */
   const link = () => (server ? `${server.url}#${server.token}` : '')
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
-  async function keepIfWorking() {
+  async function keepIfWorking(mine: SyncEngine | null) {
+    // Verrouillé ou débranché pendant l'attente : ne pas toucher à ce qui a été branché depuis.
+    if (engine !== mine) return false
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
       await setMeta('target', await currentTarget(vault.local().key))
@@ -238,8 +254,10 @@ export const useSyncStore = defineStore('sync', () => {
   /** La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient. */
   async function prepareSwitch() {
     if (!provider) return
+    const current = engine
     await run({ full: true })
-    if (status.value !== 'ok')
+    // Verrouillé pendant l'attente : la demande ne vaut plus, même si une autre synchro a abouti.
+    if (engine !== current || closing || status.value !== 'ok')
       throw new ProviderError(
         "La synchro doit d'abord aboutir. Réessaie quand le disque ou le serveur répond, ou débranche-la.",
       )
@@ -270,7 +288,6 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function disconnect() {
-    provider?.cancel?.()
     // Sans attendre la synchro en cours : son résultat est ignoré, et le disque peut ne pas répondre.
     detach()
     await forgetTarget()
@@ -317,16 +334,22 @@ export const useSyncStore = defineStore('sync', () => {
     () => vault.status,
     (now) => {
       closing = false
-      if (now === 'open') void resume()
-      else detach()
+      if (now !== 'open') return detach()
+      if (interrupted) showToast("La synchro n'a pas eu le temps de se brancher. Recommence.")
+      interrupted = false
+      void resume()
     },
   )
   vault.beforeLock.add(async () => {
     closing = true
     // Tout est déjà enregistré ici : une synchro abandonnée repartira au déverrouillage.
-    const timeout = setTimeout(() => engine?.cancel(), BEFORE_LOCK)
-    await running
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    const tooLong = new Promise<void>((resolve) => (timeout = setTimeout(resolve, BEFORE_LOCK)))
+    await Promise.race([running, tooLong])
     clearTimeout(timeout)
+    // Un disque figé peut ne jamais répondre : on ferme sans lui.
+    interrupted = !!engine && status.value !== 'ok' && !(await getMeta('target'))
+    engine?.cancel()
   })
   setInterval(() => {
     if (document.visibilityState === 'visible' && canRetry()) void run()

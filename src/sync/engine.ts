@@ -1,7 +1,12 @@
 import { DamagedDataError, isPlain, type VaultHeader, type VaultKey } from '@/crypto/vault'
 import type { Item } from '@/model/items'
 import { mergeItems } from '@/model/merge'
-import { RemoteChangedError, type RemoteVersion, type SyncProvider } from './provider'
+import {
+  CancelledError,
+  RemoteChangedError,
+  type RemoteVersion,
+  type SyncProvider,
+} from './provider'
 import { decodeVault, encodeVault, readHeader } from './vaultFile'
 
 /** Ce que le moteur a besoin de savoir du coffre ouvert sur cet appareil. */
@@ -47,6 +52,7 @@ const MAX_ATTEMPTS = 5
 /** Fait converger un coffre local et un coffre distant. */
 export class SyncEngine {
   private mayExpose = false
+  private cancelled = false
   private known: { version: RemoteVersion; revision: number } | null = null
 
   constructor(
@@ -76,11 +82,18 @@ export class SyncEngine {
 
   /** La synchro en cours échoue aussitôt que possible ; ce moteur ne sert plus ensuite. */
   cancel() {
+    this.cancelled = true
     this.provider.cancel?.()
+  }
+
+  /** Après chaque attente : le coffre a pu se vider entre-temps, il ne faut ni le lire ni l'envoyer. */
+  private stopIfCancelled() {
+    if (this.cancelled) throw new CancelledError()
   }
 
   private async once(repair: boolean) {
     const remote = await this.provider.read(this.known?.version)
+    this.stopIfCancelled()
     let expected: RemoteVersion | null = null
 
     if (remote.status === 'empty') {
@@ -103,7 +116,9 @@ export class SyncEngine {
     const items = [...this.local.items().values()]
     const header = this.local.header()
     const bytes = await encodeVault(this.local.key, { header, items })
+    this.stopIfCancelled()
     this.known = { version: await this.provider.write(bytes, expected), revision }
+    this.stopIfCancelled()
     this.local.markSent(header, items)
   }
 
@@ -132,6 +147,7 @@ export class SyncEngine {
           // L'ancienne forme de ce coffre : on prend ce qu'un autre appareil a pu y ajouter, puis
           // on la remplace.
           const old = await decodeVault(previous, bytes)
+          this.stopIfCancelled()
           this.merge(old.items)
           return true
         }
@@ -140,9 +156,13 @@ export class SyncEngine {
           : new OtherVaultError()
       }
       remote = await decodeVault(this.local.key, bytes)
+      this.stopIfCancelled()
     } catch (error) {
       // Réparer remplace ce qui est abîmé, pas ce qu'on n'a pas le droit de remplacer.
-      const forbidden = error instanceof OtherVaultError || error instanceof WouldExposeError
+      const forbidden =
+        error instanceof OtherVaultError ||
+        error instanceof WouldExposeError ||
+        error instanceof CancelledError
       if (repair && !forbidden) return true
       throw error
     }
