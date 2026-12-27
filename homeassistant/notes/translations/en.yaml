@@ -1,0 +1,8 @@
+configuration:
+  taille_max_mo:
+    name: Maximum vault size (MB)
+    description: >-
+      Up to 350. Uploading a large vault takes two to three times its size in memory.
+  historique_max_mo:
+    name: Past versions, per vault (MB)
+    description: Space past versions may take. They are included in backups.

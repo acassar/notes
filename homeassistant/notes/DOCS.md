@@ -1,0 +1,62 @@
+# Serveur de synchro Notes
+
+L'add-on garde une copie de tes notes et la partage entre tes appareils. Il ne contient que le
+serveur : l'app s'ouvre à son adresse habituelle. Si ton coffre est chiffré, personne ne peut le lire
+sur le serveur.
+
+## Pourquoi Tailscale
+
+L'app est servie en HTTPS, et le navigateur lui interdit de joindre un serveur en simple HTTP.
+[Tailscale](https://tailscale.com) donne au serveur une adresse HTTPS avec un vrai certificat, que
+seuls les appareils de ton réseau Tailscale peuvent joindre.
+
+L'add-on a son propre Tailscale et apparaît comme une machine « notes ». Il ne touche pas à l'add-on
+Tailscale qui sert peut-être déjà à joindre Home Assistant, et n'en a pas besoin.
+
+## Installer
+
+1. Dans Home Assistant, ouvre la boutique d'add-ons (« Apps » dans les versions récentes), puis le
+   menu, « Dépôts », et ajoute `https://github.com/acassar/notes`.
+2. Installe « Notes », démarre-le et ouvre son interface.
+3. Suis la page : elle te fait relier le serveur à Tailscale puis, si ce n'est pas déjà fait, activer
+   HTTPS sur ton réseau.
+4. Dans Tailscale, ouvre le menu de la machine « notes » et choisis « Disable key expiry ». Sinon, le
+   serveur sera déconnecté au bout de quelques mois.
+
+Active aussi le démarrage automatique et le chien de garde dans la page de l'add-on.
+
+## Connecter l'app
+
+Sur un appareil connecté à Tailscale, ouvre l'app, choisis « Sur un serveur » et colle le lien de
+connexion affiché par l'add-on. Fais de même sur les autres appareils, avec le même lien.
+
+- Le navigateur demande d'autoriser l'accès aux appareils du **réseau local** : accepte, et coche
+  « ne plus demander » s'il le propose. Une adresse Tailscale compte comme locale.
+- La toute première connexion peut échouer pendant que le certificat se crée. Réessaie au bout d'une
+  minute.
+- Hors de Tailscale, l'app garde tout sur l'appareil et synchronise dès que le serveur redevient
+  joignable.
+
+## Ouvrir un coffre à quelqu'un
+
+1. Sur la page de l'add-on, donne un nom et ouvre un coffre. Envoie le lien affiché à la personne :
+   il ne sera plus montré.
+2. Donne-lui accès au serveur : dans Tailscale, menu de la machine « notes », « Share ». Elle n'aura
+   accès qu'à cette machine, pas au reste de ton réseau.
+
+## Adresse, sauvegardes et mises à jour
+
+- Les coffres, leurs anciennes versions et l'identité Tailscale entrent dans les sauvegardes de Home
+  Assistant. Restaurer une sauvegarde redonne la même adresse et les mêmes liens.
+- **Désinstaller l'add-on efface les coffres du serveur.** Si tu réinstalles sans restaurer, supprime
+  d'abord l'ancienne machine « notes » dans Tailscale : sinon la nouvelle s'appellera « notes-1 » et
+  l'adresse changera.
+- Renommer la machine ou le réseau Tailscale change aussi l'adresse. Il faut alors rebrancher l'app.
+
+## Si ça ne marche pas
+
+| Ce que tu vois                  | À vérifier                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| « Serveur injoignable »         | Tailscale est actif sur l'appareil, et l'accès au réseau local est autorisé dans les réglages du navigateur pour ce site |
+| « Le serveur refuse le jeton »  | Le lien a été collé en entier                                                                                            |
+| La page reste sur « Démarrage » | Le journal de l'add-on                                                                                                   |

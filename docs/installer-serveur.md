@@ -4,6 +4,9 @@ Ton serveur garde une copie de ton coffre et la partage entre tes appareils. Il 
 l'app la lui envoie, sans l'ouvrir : si ton coffre est chiffré, personne ne peut le lire sur le
 serveur. L'installation met aussi en place l'app elle-même, à la même adresse.
 
+Tu as Home Assistant ? Le serveur s'y installe [comme un add-on](../homeassistant/notes/DOCS.md), sans
+domaine ni port à ouvrir. La suite concerne une machine avec Docker.
+
 ## Ce qu'il te faut
 
 - Une machine allumée en permanence (petit serveur loué, Raspberry Pi, NAS) avec
