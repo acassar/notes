@@ -24,6 +24,21 @@ function explain(error: unknown): never {
   throw error
 }
 
+/** Écritures que le système n'a pas fini de poser, même si la synchro a été abandonnée. */
+const landing = new Set<{ handle: FileSystemFileHandle; done: Promise<void> }>()
+
+/** Pose le contenu. Un disque lent ne doit pas pouvoir le poser par-dessus une version plus récente. */
+async function commit(handle: FileSystemFileHandle, writable: FileSystemWritableFileStream) {
+  const closed = writable.close()
+  const entry = { handle, done: closed.catch(() => {}) }
+  landing.add(entry)
+  try {
+    await closed
+  } finally {
+    landing.delete(entry)
+  }
+}
+
 /** Un fichier choisi par la personne, n'importe où où le système sait écrire. */
 export class FileProvider implements SyncProvider {
   onContact?: () => void
@@ -41,6 +56,9 @@ export class FileProvider implements SyncProvider {
   }
 
   private async file(): Promise<File> {
+    for (const { handle, done } of landing)
+      if (await handle.isSameEntry(this.handle)) await done
+    this.stopIfCancelled()
     if ((await this.handle.queryPermission({ mode: 'readwrite' })) !== 'granted')
       throw new PermissionNeededError()
     return this.handle.getFile()
@@ -73,7 +91,7 @@ export class FileProvider implements SyncProvider {
         await writable.abort().catch(() => {})
         throw error
       }
-      await writable.close()
+      await commit(this.handle, writable)
       // Android et certains partages n'écrivent pas d'un bloc : on relit pour être sûr.
       const after = await this.file()
       const written = new Uint8Array(await after.arrayBuffer())

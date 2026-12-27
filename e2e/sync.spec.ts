@@ -191,19 +191,9 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
   await server.stop()
 })
 
-test('disque figé : le verrouillage n’attend pas, et la synchro repart ensuite', async ({
-  page,
-}) => {
-  await fakeFilePicker(page)
-  await createVault(page)
-  await writeNote(page, 'Avant', 'début')
-  await settings(page)
-  await page.getByRole('button', { name: 'Créer le fichier' }).click()
-  await expect(page.getByText('Tout est à jour')).toBeVisible()
-  await page.getByRole('link', { name: 'Retour aux notes' }).click()
-
-  // Un disque réseau qui ne répond plus : la lecture reste en suspens jusqu'au déblocage.
-  await page.evaluate(() => {
+/** Un disque réseau qui ne répond plus : les lectures restent en suspens jusqu'à `thawDisk`. */
+const freezeDisk = (page: Page) =>
+  page.evaluate(() => {
     const { getFile } = FileSystemFileHandle.prototype
     const stuck: (() => void)[] = []
     FileSystemFileHandle.prototype.getFile = async function () {
@@ -215,6 +205,25 @@ test('disque figé : le verrouillage n’attend pas, et la synchro repart ensuit
       answerAgain: () => (FileSystemFileHandle.prototype.getFile = getFile),
     })
   })
+const thawDisk = (page: Page) =>
+  page.evaluate(() => {
+    const frozen = window as unknown as { stuck: (() => void)[]; answerAgain: () => void }
+    frozen.answerAgain()
+    frozen.stuck.forEach((release) => release())
+  })
+
+test('disque figé : le verrouillage n’attend pas, et la synchro repart ensuite', async ({
+  page,
+}) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await writeNote(page, 'Avant', 'début')
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+
+  await freezeDisk(page)
   await writeNote(page, 'Pendant', 'suite')
   await page.locator('nav button.badge').click()
   await page.waitForFunction(() => (window as unknown as { stuck: unknown[] }).stuck.length > 0)
@@ -222,15 +231,35 @@ test('disque figé : le verrouillage n’attend pas, et la synchro repart ensuit
   await expect(page.getByLabel('Phrase secrète')).toBeVisible({ timeout: 5000 })
 
   // L'ancienne lecture aboutit une fois le coffre fermé : elle ne doit plus rien faire.
-  await page.evaluate(() => {
-    const frozen = window as unknown as { stuck: (() => void)[]; answerAgain: () => void }
-    frozen.answerAgain()
-    frozen.stuck.forEach((release) => release())
-  })
+  await thawDisk(page)
   await unlock(page)
   await expect(page.locator('nav button.badge.ok')).toBeVisible()
   await expect(page.locator('section.list li')).toHaveCount(2)
   await expect(page.getByText("L'enregistrement sur cet appareil a échoué")).toHaveCount(0)
+})
+
+test('disque figé : une demande abandonnée en verrouillant n’enlève pas le chiffrement plus tard', async ({
+  page,
+}) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  await freezeDisk(page)
+  await page.getByRole('button', { name: 'Ne plus chiffrer' }).click()
+  await page.getByRole('button', { name: 'Enlever le chiffrement' }).click()
+  await page.waitForFunction(() => (window as unknown as { stuck: unknown[] }).stuck.length > 0)
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await page.getByRole('button', { name: 'Verrouiller' }).click()
+  await page.evaluate(() => (window as unknown as { answerAgain: () => void }).answerAgain())
+  await unlock(page)
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
+  await thawDisk(page)
+  await page.waitForTimeout(500)
+  await expect(page.locator('nav button.badge')).toContainText('Dans un fichier chiffré')
+  expect(Buffer.from(await readFile(page)).toString('latin1')).toContain('notes-coffre')
+  await expect(page.getByRole('button', { name: 'Verrouiller' })).toBeVisible()
 })
 
 test('serveur éteint : on voit ce qui attend, même après une fermeture', async ({ page }) => {

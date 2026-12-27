@@ -213,8 +213,9 @@ export const useSyncStore = defineStore('sync', () => {
     kind.value = 'file'
     place.value = chosen.name
     attach(new FileProvider(chosen), established)
+    const mine = engine
     await run({ full: true, expose })
-    return keepIfWorking()
+    return keepIfWorking(mine)
   }
 
   async function connectServer(settings: ServerSettings, established = false, expose = false) {
@@ -223,15 +224,18 @@ export const useSyncStore = defineStore('sync', () => {
     kind.value = 'server'
     place.value = settings.url
     attach(new ServerProvider(settings), established)
+    const mine = engine
     await run({ full: true, expose })
-    return keepIfWorking()
+    return keepIfWorking(mine)
   }
 
   /** De quoi brancher un autre appareil : à ne copier que sur demande. */
   const link = () => (server ? `${server.url}#${server.token}` : '')
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
-  async function keepIfWorking() {
+  async function keepIfWorking(mine: SyncEngine | null) {
+    // Verrouillé ou débranché pendant l'attente : ne pas toucher à ce qui a été branché depuis.
+    if (engine !== mine) return false
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
       await setMeta('target', await currentTarget(vault.local().key))
@@ -247,8 +251,10 @@ export const useSyncStore = defineStore('sync', () => {
   /** La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient. */
   async function prepareSwitch() {
     if (!provider) return
+    const current = engine
     await run({ full: true })
-    if (status.value !== 'ok')
+    // Verrouillé pendant l'attente : la demande ne vaut plus, même si une autre synchro a abouti.
+    if (engine !== current || closing || status.value !== 'ok')
       throw new ProviderError(
         "La synchro doit d'abord aboutir. Réessaie quand le disque ou le serveur répond, ou débranche-la.",
       )
