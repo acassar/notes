@@ -191,6 +191,48 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
   await server.stop()
 })
 
+test('disque figé : le verrouillage n’attend pas, et la synchro repart ensuite', async ({
+  page,
+}) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await writeNote(page, 'Avant', 'début')
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+
+  // Un disque réseau qui ne répond plus : la lecture reste en suspens jusqu'au déblocage.
+  await page.evaluate(() => {
+    const { getFile } = FileSystemFileHandle.prototype
+    const stuck: (() => void)[] = []
+    FileSystemFileHandle.prototype.getFile = async function () {
+      await new Promise<void>((resolve) => stuck.push(resolve))
+      return getFile.call(this)
+    }
+    Object.assign(window, {
+      stuck,
+      answerAgain: () => (FileSystemFileHandle.prototype.getFile = getFile),
+    })
+  })
+  await writeNote(page, 'Pendant', 'suite')
+  await page.locator('nav button.badge').click()
+  await page.waitForFunction(() => (window as unknown as { stuck: unknown[] }).stuck.length > 0)
+  await page.getByRole('button', { name: 'Verrouiller' }).click()
+  await expect(page.getByLabel('Phrase secrète')).toBeVisible({ timeout: 5000 })
+
+  // L'ancienne lecture aboutit une fois le coffre fermé : elle ne doit plus rien faire.
+  await page.evaluate(() => {
+    const frozen = window as unknown as { stuck: (() => void)[]; answerAgain: () => void }
+    frozen.answerAgain()
+    frozen.stuck.forEach((release) => release())
+  })
+  await unlock(page)
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
+  await expect(page.locator('section.list li')).toHaveCount(2)
+  await expect(page.getByText("L'enregistrement sur cet appareil a échoué")).toHaveCount(0)
+})
+
 test('serveur éteint : on voit ce qui attend, même après une fermeture', async ({ page }) => {
   test.slow()
   const server = await startServer(TOKEN)

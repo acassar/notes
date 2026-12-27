@@ -29,6 +29,8 @@ export interface SyncProvider {
 export class RemoteChangedError extends Error {}
 /** Le navigateur redemande l'accord pour le fichier : il faut un geste de la personne. */
 export class PermissionNeededError extends Error {}
+/** La synchro a été abandonnée : le coffre se ferme, ou l'endroit a été débranché. */
+export class CancelledError extends Error {}
 /** Disque débranché, serveur éteint, pas de réseau : on réessaiera tout seul. */
 export class UnreachableError extends Error {}
 /** Le serveur répond, mais pas comme prévu : il y a quelque chose à corriger. */

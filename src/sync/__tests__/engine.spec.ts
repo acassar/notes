@@ -19,7 +19,7 @@ import {
   WouldExposeError,
   type LocalVault,
 } from '../engine'
-import { RemoteChangedError, type SyncProvider } from '../provider'
+import { CancelledError, RemoteChangedError, type SyncProvider } from '../provider'
 import { NotAVaultError, readHeader } from '../vaultFile'
 
 let header: EncryptedHeader
@@ -183,6 +183,29 @@ describe('synchro', () => {
     a.add('commun')
     await a.engine.sync()
     expect(a.missing).toEqual(['commun'])
+  })
+
+  it("abandonnée, n'écrit rien et ne touche plus au coffre vidé entre-temps", async () => {
+    const remote = new Memory()
+    const b = new Device('b', remote)
+    b.add('deux')
+    await b.engine.sync()
+    const { bytes } = remote
+    const a = new Device('a', remote)
+    a.add('un')
+    const read = remote.read
+    let release = () => {}
+    remote.read = async (known) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return read(known)
+    }
+    const late = a.engine.sync({ repair: true })
+    a.engine.cancel()
+    a.map.clear()
+    release()
+    await expect(late).rejects.toBeInstanceOf(CancelledError)
+    expect(a.names()).toEqual([])
+    expect(remote.bytes).toBe(bytes)
   })
 
   it('transmet un changement de phrase secrète', async () => {

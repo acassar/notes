@@ -1,5 +1,6 @@
 import { sameBytes, type Bytes } from '@/crypto/bytes'
 import {
+  CancelledError,
   PermissionNeededError,
   ProviderError,
   RemoteChangedError,
@@ -26,8 +27,18 @@ function explain(error: unknown): never {
 /** Un fichier choisi par la personne, n'importe où où le système sait écrire. */
 export class FileProvider implements SyncProvider {
   onContact?: () => void
+  private cancelled = false
 
   constructor(private readonly handle: FileSystemFileHandle) {}
+
+  /** Un disque figé ne s'interrompt pas : on renonce à la prochaine étape, sans rien écrire. */
+  cancel() {
+    this.cancelled = true
+  }
+
+  private stopIfCancelled() {
+    if (this.cancelled) throw new CancelledError()
+  }
 
   private async file(): Promise<File> {
     if ((await this.handle.queryPermission({ mode: 'readwrite' })) !== 'granted')
@@ -53,9 +64,11 @@ export class FileProvider implements SyncProvider {
       const before = await this.file()
       if ((before.size === 0 ? null : versionOf(before)) !== expected)
         throw new RemoteChangedError()
+      this.stopIfCancelled()
       const writable = await this.handle.createWritable()
       try {
         await writable.write(bytes)
+        this.stopIfCancelled()
       } catch (error) {
         await writable.abort().catch(() => {})
         throw error
