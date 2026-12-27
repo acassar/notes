@@ -8,7 +8,8 @@
     "playwright.config.*",
     "eslint.config.*",
     "pwa-assets.config.*",
-    "e2e/**/*"
+    "e2e/**/*",
+    "server/**/*"
   ],
   "compilerOptions": {
     // Most tools use transpilation instead of Node.js's native type-stripping.
@@ -22,6 +23,9 @@
 
     // Disable emitting output during `vue-tsc --build`, which is used for type-checking only.
     "noEmit": true,
+
+    // Le serveur est lancé tel quel par Node, qui efface les types sans rien transformer.
+    "erasableSyntaxOnly": true,
 
     // `vue-tsc --build` produces a .tsbuildinfo file for incremental type-checking.
     // Specified here to keep it out of the root directory.

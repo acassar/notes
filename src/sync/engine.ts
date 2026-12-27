@@ -51,6 +51,11 @@ export class SyncEngine {
     throw new RemoteChangedError()
   }
 
+  /** La synchro en cours échoue aussitôt que possible ; ce moteur ne sert plus ensuite. */
+  cancel() {
+    this.provider.cancel?.()
+  }
+
   private async once(repair: boolean) {
     const remote = await this.provider.read(this.known?.version)
     let expected: RemoteVersion | null = null
