@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { GuestVaults } from '../guests.ts'
 import { createPage } from '../homeassistant/page.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
+import { Vaults } from '../homeassistant/vaults.ts'
 
 const HOST = 'notes.exemple.ts.net'
 const ready: Connection = { step: 'ready', host: HOST, expires: null }
@@ -37,19 +38,26 @@ describe("page de l'add-on", () => {
   let guests: GuestVaults
   let page: ReturnType<typeof createPage>
   let connection: Connection
+  let restarts: number
 
   async function open(allowedFrom = '127.0.0.1') {
-    page = createPage({ token: 'a'.repeat(64), guests, connection: () => connection, allowedFrom })
+    const vaults = new Vaults(folder, 'a'.repeat(64), () => restarts++)
+    page = createPage({ vaults, connection: () => connection, allowedFrom })
     await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve))
     return `http://127.0.0.1:${(page.address() as AddressInfo).port}/`
   }
-  const add = (url: string, nom: string) =>
-    fetch(url, { method: 'POST', body: new URLSearchParams({ nom }) }).then((r) => r.text())
+  const post = (url: string, fields: Record<string, string>) =>
+    fetch(url, { method: 'POST', body: new URLSearchParams(fields) }).then((r) => r.text())
+  const add = (url: string, nom: string) => post(url, { action: 'ajouter', nom })
+  /** Le lien d'un coffre qu'on vient d'ouvrir ou de changer, à part de celui du propriétaire. */
+  const shownToken = (html: string) =>
+    /role="status"[^]*?#([0-9a-f]{64})/.exec(html)?.[1] ?? expect.fail('Aucun lien affiché.')
 
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(), 'addon-'))
     guests = new GuestVaults(folder)
     connection = ready
+    restarts = 0
   })
   afterEach(async () => {
     page.closeAllConnections()
@@ -70,10 +78,7 @@ describe("page de l'add-on", () => {
 
   it("ouvre un coffre, et n'en montre le lien qu'une fois", async () => {
     const url = await open()
-    const token = /#([0-9a-f]{64})/g
-    const html = await add(url, 'Camille')
-    const links = [...html.matchAll(token)].map((match) => match[1]!)
-    const added = links.find((link) => link !== 'a'.repeat(64))!
+    const added = shownToken(await add(url, 'Camille'))
     expect(await guests.find(added)).not.toBeNull()
 
     const later = await (await fetch(url)).text()
@@ -87,6 +92,50 @@ describe("page de l'add-on", () => {
     const html = await add(await open(), '<img src=x onerror=alert(1)>')
     expect(html).toContain('&lt;img')
     expect(html).not.toContain('<img')
+  })
+
+  it("change le lien d'un coffre sans toucher à son contenu", async () => {
+    const url = await open()
+    const former = shownToken(await add(url, 'Camille'))
+    const vault = (await guests.list())[0]!.folder
+    await writeFile(join(folder, vault, 'notes.coffre'), 'contenu')
+
+    const renewed = shownToken(await post(url, { action: 'renouveler', coffre: vault }))
+    expect(await guests.find(former)).toBeNull()
+    expect((await (await guests.find(renewed))!.read())!.toString()).toBe('contenu')
+    // Une page restée ouverte désigne encore l'ancien dossier.
+    expect(await post(url, { action: 'renouveler', coffre: vault })).toContain('Recommence')
+    expect(restarts).toBe(0)
+  })
+
+  it('change le lien principal et relance le serveur, qui le garde en mémoire', async () => {
+    const html = await post(await open(), { action: 'renouveler', coffre: '' })
+    const token = (await readFile(join(folder, 'jeton'), 'utf8')).trim()
+    expect(html).toContain(`#${token}`)
+    expect(html).not.toContain('a'.repeat(64))
+    expect(restarts).toBe(1)
+  })
+
+  it('efface les anciennes versions du seul coffre demandé', async () => {
+    const url = await open()
+    await add(url, 'Camille')
+    const vault = (await guests.list())[0]!.folder
+    for (const path of ['', vault]) {
+      await mkdir(join(folder, path, 'historique'), { recursive: true })
+      await writeFile(join(folder, path, 'historique', '1.coffre'), 'ancien')
+      await writeFile(join(folder, path, 'notes.coffre'), 'actuel')
+    }
+    await post(url, { action: 'effacer', coffre: vault })
+    expect(await readdir(join(folder, vault, 'historique'))).toEqual([])
+    expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
+    expect(await readFile(join(folder, vault, 'notes.coffre'), 'utf8')).toBe('actuel')
+
+    // Rien hors des coffres connus, et rien par défaut.
+    await post(url, { action: 'effacer', coffre: `${vault}/../..` })
+    await post(url, { action: 'effacer' })
+    expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
+    await post(url, { action: 'effacer', coffre: '' })
+    expect(await readdir(join(folder, 'historique'))).toEqual([])
   })
 
   it("n'ouvre pas de coffre tant que l'adresse n'est pas connue", async () => {

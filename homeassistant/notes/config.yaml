@@ -10,6 +10,8 @@ arch:
   - amd64
 startup: application
 ingress: true
+# La page donne accès aux coffres : Home Assistant la refuse aux comptes non administrateurs.
+panel_admin: true
 panel_icon: mdi:notebook-outline
 panel_title: Notes
 options:

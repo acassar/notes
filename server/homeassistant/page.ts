@@ -1,22 +1,22 @@
 /** La page de l'add-on dans Home Assistant : relier à Tailscale, puis donner les liens de connexion. */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { GuestVault, GuestVaults } from '../guests.ts'
+import type { GuestVault } from '../guests.ts'
 import { connectionLink } from '../link.ts'
 import type { Connection } from './tailscale.ts'
+import { MAIN_VAULT, type Vaults } from './vaults.ts'
 
 export interface PageOptions {
-  /** Jeton du coffre principal. */
-  token: string
-  guests: GuestVaults
+  vaults: Vaults
   connection: () => Connection
   /** Seule adresse autorisée : celle de Home Assistant, qui a déjà vérifié qui se présente. */
   allowedFrom: string
 }
 
-/** Un nouveau coffre (son lien ne se revoit pas), ou pourquoi il n'a pas été créé. */
-type Outcome = { name: string; token: string } | { error: string }
+/** Ce que la demande a donné. `token` : un lien à transmettre, qui ne se revoit pas. */
+type Outcome = { done: string; token?: string } | { problem: string }
 
 const LONGEST_NAME = 60
+const SEND_NOW = 'Transmets ce lien maintenant : il ne sera plus affiché.'
 const LARGEST_FORM = 10_000
 /** En dessous, on prévient que Tailscale va couper la connexion. */
 const EXPIRY_NOTICE = 200 * 24 * 60 * 60_000
@@ -38,11 +38,26 @@ const copyable = (link: string) => `<div class="copy">
   <button type="button" onclick="copyLink(this)">Copier</button>
 </div>`
 
-function describe({ name, saved }: GuestVault) {
+const act = (vault: string, action: string, label: string) => `<form method="post">
+  <input type="hidden" name="coffre" value="${escape(vault)}">
+  <button name="action" value="${action}">${label}</button>
+</form>`
+
+/** Repliées : ces actions ne se rattrapent pas. */
+const manage = (vault: string) => `<details><summary>Gérer</summary>
+<p>Effacer les anciennes versions gardées par le serveur : à faire après avoir chiffré des notes qui ne
+l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Les notes actuelles restent.</p>
+${act(vault, 'effacer', 'Effacer les anciennes versions')}
+<p>Changer le lien, s'il est perdu ou connu de quelqu'un : l'ancien ne marchera plus, et chaque appareil
+devra être rebranché avec le nouveau.</p>
+${act(vault, 'renouveler', 'Changer le lien')}
+</details>`
+
+function describe({ name, folder, saved }: GuestVault) {
   const state = saved
     ? `${(saved.bytes / 1024 / 1024).toFixed(1)} Mo, modifié le ${saved.at.toLocaleDateString('fr')}`
     : 'encore vide'
-  return `<li><strong>${escape(name)}</strong> : ${state}</li>`
+  return `<li><strong>${escape(name)}</strong> : ${state}${manage(folder)}</li>`
 }
 
 function setup(connection: Exclude<Connection, { step: 'ready' }>) {
@@ -79,25 +94,26 @@ function ready(
   vaults: GuestVault[],
   outcome?: Outcome,
 ) {
-  const added =
+  const result =
     outcome &&
-    ('error' in outcome
-      ? `<p class="notice" role="alert">${escape(outcome.error)}</p>`
-      : `<div class="added" role="status"><p>Coffre ouvert pour <strong>${escape(outcome.name)}</strong>.
-Envoie-lui ce lien maintenant : il ne sera plus affiché.</p>${copyable(connectionLink(outcome.token, host))}</div>`)
-  return `${expiryNotice(expires)}
+    ('problem' in outcome
+      ? `<p class="notice" role="alert">${escape(outcome.problem)}</p>`
+      : `<div class="done" role="status"><p>${escape(outcome.done)}</p>
+${outcome.token ? copyable(connectionLink(outcome.token, host)) : ''}</div>`)
+  return `${result ?? ''}
+${expiryNotice(expires)}
 <h2>Ton lien de connexion</h2>
 <p>Dans l'app, choisis « Sur un serveur » et colle ce lien. Il donne accès à ton coffre : garde-le pour
 toi. L'appareil doit être connecté à Tailscale pour synchroniser.</p>
 <details><summary>Afficher le lien</summary>${copyable(connectionLink(token, host))}</details>
+${manage(MAIN_VAULT)}
 <h2>Les autres coffres</h2>
 <p>Chaque personne a le sien, avec son propre lien. Il lui faut aussi un accès à la machine « notes »
 dans Tailscale.</p>
-${added ?? ''}
 ${vaults.length ? `<ul>${vaults.map(describe).join('')}</ul>` : ''}
 <form method="post">
   <label>Nom <input name="nom" required maxlength="${LONGEST_NAME}" autocomplete="off"></label>
-  <button>Ouvrir un coffre</button>
+  <button name="action" value="ajouter">Ouvrir un coffre</button>
 </form>`
 }
 
@@ -117,10 +133,10 @@ button, .button { font: inherit; display: inline-block; padding: 8px 16px; borde
   background: var(--accent); color: light-dark(#fff, #10282d); text-decoration: none; cursor: pointer; }
 input { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
 .copy { display: flex; gap: 8px; margin: 12px 0; } .copy input { flex: 1; }
-.notice, .added { border: 1px solid var(--line); border-left: 4px solid #e0a03a; border-radius: 8px; padding: 12px; }
-.added { border-left-color: var(--accent); } .added p { margin: 0; }
+.notice, .done { border: 1px solid var(--line); border-left: 4px solid #e0a03a; border-radius: 8px; padding: 12px; }
+.done { border-left-color: var(--accent); } .done p { margin: 0; }
 summary { cursor: pointer; } form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-.added .copy { margin-bottom: 0; }
+.done .copy { margin-bottom: 0; }
 </style>
 </head>
 <body>
@@ -138,25 +154,44 @@ async function copyLink(button) {
 </body>
 </html>`
 
-async function nameFrom(request: IncomingMessage) {
+async function formFrom(request: IncomingMessage) {
   let body = ''
   for await (const chunk of request) {
     body += chunk
-    if (body.length > LARGEST_FORM) return ''
+    if (body.length > LARGEST_FORM) break
   }
-  // Sur une seule ligne : le nom est affiché dans des listes.
-  return (new URLSearchParams(body).get('nom') ?? '').replace(/\s+/g, ' ').trim()
+  return new URLSearchParams(body)
 }
 
-export function createPage({ token, guests, connection, allowedFrom }: PageOptions) {
-  async function add(request: IncomingMessage): Promise<Outcome> {
-    const name = await nameFrom(request)
+export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
+  async function add(form: URLSearchParams): Promise<Outcome> {
+    // Sur une seule ligne : le nom est affiché dans des listes.
+    const name = (form.get('nom') ?? '').replace(/\s+/g, ' ').trim()
     if (!name || name.length > LONGEST_NAME)
-      return { error: `Donne un nom de ${LONGEST_NAME} caractères au plus.` }
-    return guests.add(name).then(
-      (added) => ({ name, token: added }),
-      (error: Error) => ({ error: error.message }),
+      return { problem: `Donne un nom de ${LONGEST_NAME} caractères au plus.` }
+    return vaults.add(name).then(
+      (token) => ({ done: `Coffre ouvert pour ${name}. ${SEND_NOW}`, token }),
+      (error: Error) => ({ problem: error.message }),
     )
+  }
+
+  async function apply(form: URLSearchParams): Promise<Outcome> {
+    const action = form.get('action')
+    if (action === 'ajouter') return add(form)
+    const vault = await vaults.find(form.get('coffre') ?? 'aucun')
+    // Son dossier change avec son lien : une page restée ouverte peut désigner l'ancien.
+    if (!vault) return { problem: "Ce coffre n'existe plus sous ce lien. Recommence." }
+    if (action === 'effacer') {
+      await vaults.eraseHistory(vault.folder)
+      return { done: 'Anciennes versions effacées. Pense aux sauvegardes de Home Assistant.' }
+    }
+    if (action === 'renouveler') {
+      const token = await vaults.renewLink(vault.folder)
+      return vault.folder === MAIN_VAULT
+        ? { done: 'Ton lien a changé. Le nouveau marche dans quelques secondes.' }
+        : { done: `Le lien de ${vault.name} a changé. ${SEND_NOW}`, token }
+    }
+    return { problem: 'Action inconnue.' }
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
@@ -165,10 +200,12 @@ export function createPage({ token, guests, connection, allowedFrom }: PageOptio
     const current = connection()
     // Sans adresse, on ne pourrait pas donner le lien du nouveau coffre, qui ne se revoit pas.
     const outcome =
-      request.method === 'POST' && current.step === 'ready' ? await add(request) : undefined
+      request.method === 'POST' && current.step === 'ready'
+        ? await apply(await formFrom(request))
+        : undefined
     const content =
       current.step === 'ready'
-        ? ready(current, token, await guests.list(), outcome)
+        ? ready(current, vaults.token, await vaults.others(), outcome)
         : setup(current)
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

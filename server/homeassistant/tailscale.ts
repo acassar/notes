@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
+/** Une commande qui ne répond pas ne doit pas figer la page. */
+const PATIENCE = 20_000
 
 /** Où en est la connexion, et donc ce que la personne doit faire. */
 export type Connection =
@@ -47,7 +49,9 @@ export class Tailscale {
   private readonly socket: string
   private readonly target: string
   private joining = false
-  private served = false
+  /** L'adresse déjà mise en service : elle change si la machine ou le réseau est renommé. */
+  private served = ''
+  private lastProblem = ''
 
   /** `target` : ce qui répond derrière l'adresse HTTPS. */
   constructor(socket: string, target: string) {
@@ -55,22 +59,22 @@ export class Tailscale {
     this.target = target
   }
 
-  private command(...args: string[]) {
-    return run('tailscale', [`--socket=${this.socket}`, ...args])
+  private command(args: string[], timeout = PATIENCE) {
+    return run('tailscale', [`--socket=${this.socket}`, ...args], { timeout })
   }
 
   /** À appeler régulièrement : constate où on en est, et fait avancer ce qui peut l'être. */
   async refresh() {
     try {
-      const { stdout } = await this.command('status', '--json', '--peers=false')
+      const { stdout } = await this.command(['status', '--json', '--peers=false'])
       const status = JSON.parse(stdout) as Status
       if (status.BackendState === 'NeedsLogin' || status.BackendState === 'Stopped') this.join()
       const connection = connectionOf(status)
-      if (connection.step === 'ready') await this.serve()
+      if (connection.step === 'ready') await this.serve(connection.host)
       this.announce(connection)
+      this.lastProblem = ''
     } catch (error) {
-      // Normal pendant les premières secondes ; sinon, le journal dit pourquoi.
-      if (this.connection.step !== 'starting') console.error((error as Error).message)
+      this.report(error as Error)
       this.connection = { step: 'starting' }
     }
   }
@@ -79,15 +83,21 @@ export class Tailscale {
   private join() {
     if (this.joining) return
     this.joining = true
-    this.command('up', '--hostname=notes', '--accept-dns=false')
-      .catch((error: Error) => console.error(error.message))
+    this.command(['up', '--hostname=notes', '--accept-dns=false'], 0)
+      .catch((error: Error) => this.report(error))
       .finally(() => (this.joining = false))
   }
 
-  private async serve() {
-    if (this.served) return
-    await this.command('serve', '--bg', '--https=443', this.target)
-    this.served = true
+  /** Une seule fois par problème : on réessaie toutes les quelques secondes. */
+  private report({ message }: Error) {
+    if (message !== this.lastProblem) console.error(message)
+    this.lastProblem = message
+  }
+
+  private async serve(host: string) {
+    if (this.served === host) return
+    await this.command(['serve', '--bg', '--https=443', this.target])
+    this.served = host
   }
 
   private announce(connection: Connection) {

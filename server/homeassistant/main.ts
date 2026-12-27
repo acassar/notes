@@ -5,11 +5,11 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { GuestVaults } from '../guests.ts'
 import { loadToken } from '../token.ts'
 import { createPage } from './page.ts'
 import { Processes } from './processes.ts'
 import { Tailscale } from './tailscale.ts'
+import { Vaults } from './vaults.ts'
 
 /** Les réglages, d'après `schema` dans homeassistant/notes/config.yaml. */
 interface Options {
@@ -36,12 +36,16 @@ await mkdir(tailscaleFolder, { recursive: true, mode: 0o700 })
 const token = await loadToken(vaultFolder)
 
 const processes = new Processes()
-processes.keep(process.execPath, [fileURLToPath(new URL('../main.ts', import.meta.url))], {
-  DATA_DIR: vaultFolder,
-  PORT: String(SYNC_PORT),
-  MAX_MB: String(options.taille_max_mo),
-  MAX_HISTORIQUE_MB: String(options.historique_max_mo),
-})
+const server = processes.keep(
+  process.execPath,
+  [fileURLToPath(new URL('../main.ts', import.meta.url))],
+  {
+    DATA_DIR: vaultFolder,
+    PORT: String(SYNC_PORT),
+    MAX_MB: String(options.taille_max_mo),
+    MAX_HISTORIQUE_MB: String(options.historique_max_mo),
+  },
+)
 processes.keep('tailscaled', [
   // Dans le programme lui-même, sans interface réseau : aucun privilège à demander.
   '--tun=userspace-networking',
@@ -52,8 +56,7 @@ processes.keep('tailscaled', [
 
 const tailscale = new Tailscale(socket, `http://127.0.0.1:${SYNC_PORT}`)
 const page = createPage({
-  token,
-  guests: new GuestVaults(vaultFolder),
+  vaults: new Vaults(vaultFolder, token, () => server.restart()),
   connection: () => tailscale.connection,
   allowedFrom: INGRESS_ADDRESS,
 })

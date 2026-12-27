@@ -8,8 +8,18 @@ export class Processes {
   private readonly running = new Set<ChildProcess>()
   private stopping = false
 
+  /** Rend de quoi l'arrêter pour qu'il reparte, avec ce qui a changé sur le disque. */
   keep(command: string, args: string[], env: Record<string, string> = {}) {
-    if (this.stopping) return
+    let child = this.start(command, args, env, (next) => (child = next))
+    return { restart: () => void child.kill('SIGTERM') }
+  }
+
+  private start(
+    command: string,
+    args: string[],
+    env: Record<string, string>,
+    replaced: (child: ChildProcess) => void,
+  ): ChildProcess {
     const child = spawn(command, args, {
       env: { ...process.env, ...env },
       stdio: ['ignore', 'inherit', 'inherit'],
@@ -23,10 +33,13 @@ export class Processes {
       this.running.delete(child)
       if (this.stopping) return
       console.error(`${command} s'est arrêté (${reason}), nouvel essai dans quelques secondes.`)
-      setTimeout(() => this.keep(command, args, env), PAUSE_BEFORE_RESTART)
+      setTimeout(() => {
+        if (!this.stopping) replaced(this.start(command, args, env, replaced))
+      }, PAUSE_BEFORE_RESTART)
     }
     child.once('error', (error) => onEnd(error.message))
     child.once('exit', (code, signal) => onEnd(signal ?? code))
+    return child
   }
 
   /** Attend que chacun ait fini, pour ne pas couper une écriture. */
