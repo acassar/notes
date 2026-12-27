@@ -88,6 +88,9 @@ class Device implements LocalVault {
     this.map.set(name, item)
     this.count++
   }
+  sent = new Set<string>()
+  markSent = (items: Item[]) =>
+    items.forEach((item) => this.map.get(item.id) === item && this.sent.add(item.id))
   names = () => [...this.map.keys()].sort()
 }
 
@@ -145,6 +148,25 @@ describe('synchro', () => {
     const b = new Device('b', remote)
     await b.engine.sync()
     expect(b.names()).toEqual(['pendant', 'un'])
+  })
+
+  it("ne dit envoyé que ce qui est vraiment arrivé dans l'autre copie", async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    a.add('un')
+    remote.beforeWrite = () => {
+      throw new Error('coupure')
+    }
+    await expect(a.engine.sync()).rejects.toThrow('coupure')
+    expect([...a.sent]).toEqual([])
+    remote.beforeWrite = () => a.add('pendant')
+    await a.engine.sync()
+    expect([...a.sent]).toEqual(['un'])
+    // Déjà là-bas, sans rien à écrire : c'est envoyé aussi.
+    const twin = new Device('a', remote)
+    twin.add('un')
+    await twin.engine.sync()
+    expect([...twin.sent]).toEqual(['un'])
   })
 
   it('transmet un changement de phrase secrète', async () => {

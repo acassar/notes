@@ -14,6 +14,8 @@ export interface LocalVault {
   revision(): number
   applyRemote(items: Item[]): void
   adoptHeader(header: VaultHeader): void
+  /** La copie distante contient ces éléments, tels quels. */
+  markSent(items: Item[]): void
   /** Clé d'une ancienne forme de ce coffre, tant que sa copie distante n'a pas été remplacée. */
   previousKey(vaultId: string): VaultKey | undefined
   /** La copie distante est à jour : les anciennes formes ne doivent plus être acceptées. */
@@ -89,6 +91,7 @@ export class SyncEngine {
       expected = remote.version
       const remoteIsBehind = await this.absorb(remote.bytes, repair)
       if (!remoteIsBehind) {
+        this.local.markSent([...this.local.items().values()])
         this.known = { version: remote.version, revision: this.local.revision() }
         return
       }
@@ -99,6 +102,7 @@ export class SyncEngine {
     const items = [...this.local.items().values()]
     const bytes = await encodeVault(this.local.key, { header: this.local.header(), items })
     this.known = { version: await this.provider.write(bytes, expected), revision }
+    this.local.markSent(items)
   }
 
   /** Fusionne le contenu distant ici ; dit s'il lui manque quelque chose. */

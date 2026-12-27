@@ -167,6 +167,8 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
   await editorText(page).click()
   await page.keyboard.type('SUITE ')
   await page.waitForTimeout(5500)
+  await expect(page.locator('nav button.badge')).toContainText('En attente du serveur')
+  await expect(page.locator('nav button.badge')).toContainText('1 note à envoyer')
   await page.getByRole('button', { name: 'Verrouiller' }).click()
   await expect(page.getByLabel('Phrase secrète')).toBeVisible({ timeout: 5000 })
   await expect(editorText(page)).toHaveCount(0)
@@ -180,6 +182,54 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
   await expect(editorText(page)).toContainText('AJOUT')
   await expect(editorText(page)).toContainText('SUITE')
   expect(await server.content()).not.toEqual(before)
+  await server.stop()
+})
+
+test('serveur éteint : on voit ce qui attend, même après une fermeture', async ({ page }) => {
+  const server = await startServer(TOKEN)
+  await createVault(page)
+  await writeNote(page, 'Déjà partie', 'bonjour')
+  await settings(page)
+  await page.getByRole('button', { name: 'Brancher un serveur' }).click()
+  await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+  await page.getByLabel("Jeton d'accès").fill(TOKEN)
+  await page.getByRole('button', { name: 'Brancher', exact: true }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+
+  await page.route(server.url, (route) => route.abort())
+  await writeNote(page, 'En retard', 'pas encore')
+  const badge = page.locator('nav button.badge')
+  const stuck = page.locator('section.list').getByLabel('Pas encore synchronisée')
+  const showsLate = async () => {
+    await expect(badge).toContainText('En attente du serveur', { timeout: 10_000 })
+    await expect(badge).toContainText('1 note à envoyer, dernière synchro : ')
+    await expect(stuck).toHaveCount(1)
+  }
+  await showsLate()
+  await page.goto('/')
+  await unlock(page)
+  await showsLate()
+  await settings(page)
+  await expect(
+    page.getByText(/^Serveur injoignable\. 1 note à envoyer\..*Dernière synchro/),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Effacer les notes de cet appareil' }).click()
+  await expect(page.getByText('Attention, 1 note à envoyer')).toBeVisible()
+  await page.getByRole('button', { name: 'Annuler' }).click()
+
+  await page.unroute(server.url)
+  await page.getByRole('button', { name: 'Synchroniser maintenant' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await expect(stuck).toHaveCount(0)
+
+  // La marque effacée l'est aussi sur l'appareil.
+  await page.route(server.url, (route) => route.abort())
+  await page.goto('/')
+  await unlock(page)
+  await expect(badge).toContainText('En attente du serveur')
+  await expect(badge).not.toContainText('à envoyer')
   await server.stop()
 })
 

@@ -21,6 +21,8 @@ interface Meta {
   header: VaultHeader
   deviceId: string
   target: StoredTarget
+  /** Dernière synchro réussie avec `target`. */
+  lastSync: number
   /** Présente seulement si on a choisi de rester déverrouillé sur cet appareil. */
   rememberedKey: CryptoKey
   /**
@@ -33,7 +35,11 @@ interface Meta {
 /** Tout ce qui vient des notes est chiffré avant d'arriver ici, sauf si on a choisi le contraire. */
 interface Schema extends DBSchema {
   meta: { key: string; value: unknown }
-  items: { key: string; value: { id: string; sealed: Bytes } }
+  items: {
+    key: string
+    /** `unsent` : modifié ici, et pas encore arrivé dans la copie synchronisée. */
+    value: { id: string; sealed: Bytes; unsent?: true }
+  }
   history: { key: [string, number]; value: { noteId: string; at: number; sealed: Bytes } }
 }
 

@@ -48,7 +48,16 @@ const state = computed(() => {
   if (sync.status === 'syncing') return 'Synchro en cours…'
   if (sync.status === 'ok' && sync.lastSync)
     return `Tout est à jour. Dernière synchro : ${fullDate(sync.lastSync)}.`
-  return sync.message
+  const parts = [sync.message]
+  if (sync.unsentNotes)
+    parts.push(`${plural(sync.unsentNotes, 'note')} à envoyer. En attendant, tout est gardé ici.`)
+  else if (sync.status === 'waiting') parts.push('Aucune note à envoyer.')
+  parts.push(
+    sync.lastSync
+      ? `Dernière synchro : ${fullDate(sync.lastSync)}.`
+      : 'Aucune synchro réussie pour le moment.',
+  )
+  return parts.join(' ')
 })
 
 const confirmExposure = () =>
@@ -266,14 +275,19 @@ async function removeEncryption() {
 }
 
 async function erase() {
+  const unsent =
+    sync.unsentNotes && !sync.pending
+      ? `Attention, ${plural(sync.unsentNotes, 'note')} à envoyer : ce qui n'est pas encore synchronisé sera perdu. `
+      : ''
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',
     message:
-      sync.kind === null || sync.pending
+      unsent +
+      (sync.kind === null || sync.pending
         ? 'Tes notes ne sont que sur cet appareil : sans sauvegarde, tes notes seront perdues pour toujours.'
         : vault.encrypted
           ? `Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ${sync.kind === 'server' ? 'ton lien de connexion et ' : ''}ta phrase secrète.`
-          : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.',
+          : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.'),
     action: 'Tout effacer ici',
     danger: true,
   })

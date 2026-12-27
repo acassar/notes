@@ -60,6 +60,8 @@ export const useVaultStore = defineStore('vault', () => {
   const encrypted = computed(() => !header.value || !isPlain(header.value))
   const remembered = ref(false)
   const items = shallowReactive(new Map<string, Item>())
+  /** Éléments modifiés ici et pas encore arrivés dans la copie synchronisée. */
+  const unsent = shallowReactive(new Set<string>())
   /** Augmente à chaque modification locale : la synchro s'y accroche. */
   const revision = ref(0)
 
@@ -107,17 +109,40 @@ export const useVaultStore = defineStore('vault', () => {
   const sealJson = (withKey: VaultKey, value: unknown, context: string) =>
     seal(withKey, utf8(JSON.stringify(value)), context)
 
-  const saveItems = (changed: Item[]) =>
+  /** Enregistrée avec l'élément : une fermeture brutale ne peut pas séparer les deux. */
+  const unsentMark = (id: string) => (unsent.has(id) ? { unsent: true as const } : {})
+
+  function saveItems(changed: Item[]) {
+    const marks = new Map(changed.map(({ id }) => [id, unsentMark(id)]))
     enqueue(async (withKey) => {
       const rows = await Promise.all(
         changed.map(async (item) => ({
           id: item.id,
           sealed: await sealJson(withKey, item, item.id),
+          ...marks.get(item.id),
         })),
       )
       const tx = (await database()).transaction('items', 'readwrite')
       await Promise.all([...rows.map((row) => tx.store.put(row)), tx.done])
     })
+  }
+
+  function markSent(sent: Item[]) {
+    // Un élément modifié pendant l'envoi n'est plus le même objet : il reste à envoyer.
+    const ids = sent
+      .filter((item) => unsent.has(item.id) && items.get(item.id) === item)
+      .map((item) => item.id)
+    if (!ids.length) return
+    for (const id of ids) unsent.delete(id)
+    enqueue(async () => {
+      const tx = (await database()).transaction('items', 'readwrite')
+      for (const id of ids) {
+        const row = await tx.store.get(id)
+        if (row) await tx.store.put({ id, sealed: row.sealed })
+      }
+      await tx.done
+    })
+  }
 
   const saveHeader = (next: VaultHeader) => {
     header.value = next
@@ -149,7 +174,10 @@ export const useVaultStore = defineStore('vault', () => {
   })
 
   function commit(...changed: Item[]) {
-    for (const item of changed) items.set(item.id, item)
+    for (const item of changed) {
+      items.set(item.id, item)
+      unsent.add(item.id)
+    }
     revision.value++
     saveItems(changed)
   }
@@ -294,6 +322,7 @@ export const useVaultStore = defineStore('vault', () => {
     revision: () => revision.value,
     applyRemote,
     adoptHeader: (next) => void saveHeader(next),
+    markSent,
     previousKey: (vaultId) => previousVaults.find((old) => old.vaultId === vaultId)?.key,
     forgetPrevious: () => {
       if (!previousVaults.length) return
@@ -309,6 +338,7 @@ export const useVaultStore = defineStore('vault', () => {
     flushEditors()
     const { changed } = mergeItems(items, imported)
     if (!changed.length) return 0
+    for (const item of changed) unsent.add(item.id)
     applyRemote(changed)
     revision.value++
     return changed.filter((item) => item.type === 'note').length
@@ -336,6 +366,8 @@ export const useVaultStore = defineStore('vault', () => {
     )
     items.clear()
     for (const item of loaded as Item[]) items.set(item.id, item)
+    unsent.clear()
+    for (const row of rows) if (row.unsent) unsent.add(row.id)
     status.value = 'open'
     const expired = trash.value.filter((n) => Date.now() - n.trashedAt! > TRASH_DAYS * DAY)
     if (expired.length) purge(expired.map((n) => n.id))
@@ -353,6 +385,7 @@ export const useVaultStore = defineStore('vault', () => {
     }
     key = undefined
     items.clear()
+    unsent.clear()
     lastSnapshot.clear()
   }
 
@@ -435,6 +468,7 @@ export const useVaultStore = defineStore('vault', () => {
       [...items.values()].map(async (item) => ({
         id: item.id,
         sealed: await sealJson(nextKey, item, item.id),
+        ...unsentMark(item.id),
       })),
     )
     const past = await Promise.all(
@@ -525,6 +559,7 @@ export const useVaultStore = defineStore('vault', () => {
     encrypted,
     remembered,
     revision,
+    unsent,
     notes,
     trash,
     notebooks,

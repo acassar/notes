@@ -39,6 +39,8 @@ export type SyncStatus =
 
 const AFTER_EDIT = 5_000
 const POLL_EVERY = 60_000
+/** Une machine éteinte ne refuse pas la connexion, elle se tait : on le dit sans attendre l'échec. */
+const SLOW = 5_000
 /** Ce qu'on laisse à une synchro en cours pour finir quand la personne verrouille. */
 const BEFORE_LOCK = 2_000
 
@@ -77,6 +79,11 @@ export const useSyncStore = defineStore('sync', () => {
   const status = ref<SyncStatus>('off')
   const message = ref('')
   const lastSync = ref<number | null>(null)
+  /** Sans synchro réussie, rien ne dit que la copie distante contient quoi que ce soit. */
+  const isUnsent = (id: string) => lastSync.value === null || vault.unsent.has(id)
+  const unsentNotes = computed(() =>
+    kind.value ? [...vault.notes, ...vault.trash].filter((note) => isUnsent(note.id)).length : 0,
+  )
   /** Le dernier branchement a échoué parce qu'il aurait rendu lisible une copie chiffrée. */
   const refusedToExpose = ref(false)
   const kind = ref<StoredTarget['kind'] | null>(null)
@@ -98,20 +105,27 @@ export const useSyncStore = defineStore('sync', () => {
 
   function run(options: SyncOptions = {}): Promise<void> {
     if (!engine || closing) return Promise.resolve()
+    // Serveur éteint : les essais automatiques, qui peuvent durer une minute, laissent « En attente ».
+    if (status.value !== 'waiting' || options.full) status.value = 'syncing'
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
     if (running) return running.then(() => run(options))
     clearTimeout(timer)
-    status.value = 'syncing'
+    const slow = setTimeout(() => {
+      if (status.value !== 'syncing') return
+      status.value = 'waiting'
+      message.value = "Pas de réponse pour l'instant."
+    }, SLOW)
     const current = engine
     running = current
       .sync(options)
-      .then(() => {
+      .then(async () => {
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
+        await setMeta('lastSync', lastSync.value)
         if (pending.value && engine === current) {
           pending.value = false
-          return saveTarget()
+          await saveTarget()
         }
       })
       .catch((error) => {
@@ -120,6 +134,7 @@ export const useSyncStore = defineStore('sync', () => {
         message.value = explained.message
       })
       .finally(() => {
+        clearTimeout(slow)
         running = null
       })
     return running
@@ -155,6 +170,11 @@ export const useSyncStore = defineStore('sync', () => {
         }
 
   const saveTarget = async () => setMeta('target', await currentTarget(vault.local().key))
+
+  async function forgetTarget() {
+    await deleteMeta('target')
+    await deleteMeta('lastSync')
+  }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
   async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
@@ -207,7 +227,7 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     }
     detach()
-    await deleteMeta('target')
+    await forgetTarget()
     message.value = failure.message
     refusedToExpose.value = failure.status === 'exposes'
     return false
@@ -250,7 +270,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function disconnect() {
     await running
     detach()
-    await deleteMeta('target')
+    await forgetTarget()
   }
 
   /** À appeler depuis un clic : le navigateur ne redonne l'accès que sur un geste. */
@@ -262,6 +282,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function resume() {
     const target = await getMeta('target')
     if (!target || engine) return
+    lastSync.value = (await getMeta('lastSync')) ?? null
     kind.value = target.kind
     if (target.kind === 'file') {
       handle = target.handle
@@ -281,11 +302,13 @@ export const useSyncStore = defineStore('sync', () => {
 
   function schedule() {
     clearTimeout(timer)
-    if (engine) timer = setTimeout(() => void run(), AFTER_EDIT)
+    // Pendant un essai qui traîne, une seule synchro attend son tour, pas une par frappe.
+    if (engine)
+      timer = setTimeout(() => void (running ? running.then(schedule) : run()), AFTER_EDIT)
   }
 
   // Un contenu à réparer ou un accès à redonner attend une personne : inutile d'insister.
-  const canRetry = () => engine && ['ok', 'waiting'].includes(status.value)
+  const canRetry = () => engine && !running && ['ok', 'waiting'].includes(status.value)
 
   watch(() => vault.revision, schedule)
   watch(
@@ -316,6 +339,8 @@ export const useSyncStore = defineStore('sync', () => {
     status,
     message,
     lastSync,
+    isUnsent,
+    unsentNotes,
     kind,
     place,
     shared,
