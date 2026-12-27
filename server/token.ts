@@ -9,8 +9,12 @@ export async function loadToken(folder: string) {
     if (error.code === 'ENOENT') return ''
     throw error
   })
-  if (existing.trim()) return existing.trim()
+  return existing.trim() || createToken(folder)
+}
 
+/** Remplace le jeton s'il y en avait un. Le serveur ne le lit qu'à son démarrage. */
+export async function createToken(folder: string) {
+  const path = join(folder, 'jeton')
   // Écrit à côté puis renommé : un premier démarrage raté ne laisse pas un jeton vide.
   const token = randomBytes(32).toString('hex')
   await writeFile(`${path}.tmp`, `${token}\n`, { mode: 0o600, flush: true })

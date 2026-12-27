@@ -1,0 +1,189 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { GuestVaults } from '../guests.ts'
+import { createPage } from '../homeassistant/page.ts'
+import { Processes } from '../homeassistant/processes.ts'
+import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
+import { Vaults } from '../homeassistant/vaults.ts'
+import { VaultStorage } from '../storage.ts'
+
+const HOST = 'notes.exemple.ts.net'
+const ready: Connection = { step: 'ready', host: HOST, expires: null }
+
+describe('état de Tailscale', () => {
+  it('attend le lien avant de demander de se connecter', () => {
+    expect(connectionOf({ BackendState: 'NeedsLogin', AuthURL: '' }).step).toBe('starting')
+    expect(connectionOf({ BackendState: 'NeedsLogin', AuthURL: 'https://t/a' })).toEqual({
+      step: 'login',
+      url: 'https://t/a',
+    })
+  })
+
+  it('demande HTTPS tant que le réseau ne donne pas de certificat', () => {
+    expect(connectionOf({ BackendState: 'Running', CertDomains: null }).step).toBe('https')
+    const expiry = '2027-06-01T00:00:00Z'
+    expect(
+      connectionOf({
+        BackendState: 'Running',
+        CertDomains: [HOST],
+        Self: { KeyExpiry: expiry },
+      }),
+    ).toEqual({ step: 'ready', host: HOST, expires: new Date(expiry) })
+  })
+})
+
+describe("page de l'add-on", () => {
+  let folder: string
+  let guests: GuestVaults
+  let page: ReturnType<typeof createPage>
+  let connection: Connection
+  let restarts: number
+
+  async function open(allowedFrom = '127.0.0.1') {
+    const vaults = new Vaults(folder, 'a'.repeat(64), () => restarts++)
+    page = createPage({ vaults, connection: () => connection, allowedFrom })
+    await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve))
+    return `http://127.0.0.1:${(page.address() as AddressInfo).port}/`
+  }
+  const post = (url: string, fields: Record<string, string>) =>
+    fetch(url, { method: 'POST', body: new URLSearchParams(fields) }).then((r) => r.text())
+  const add = (url: string, nom: string) => post(url, { action: 'ajouter', nom })
+  /** Le lien d'un coffre qu'on vient d'ouvrir ou de changer, à part de celui du propriétaire. */
+  const shownToken = (html: string) =>
+    /role="status"[^]*?#([0-9a-f]{64})/.exec(html)?.[1] ?? expect.fail('Aucun lien affiché.')
+
+  beforeEach(async () => {
+    folder = await mkdtemp(join(tmpdir(), 'addon-'))
+    guests = new GuestVaults(folder)
+    connection = ready
+    restarts = 0
+  })
+  afterEach(async () => {
+    page.closeAllConnections()
+    await new Promise((resolve) => page.close(resolve))
+    await rm(folder, { recursive: true })
+  })
+
+  it('refuse qui ne passe pas par Home Assistant', async () => {
+    const response = await fetch(await open('172.30.32.2'))
+    expect(response.status).toBe(403)
+    expect(await response.text()).toBe('')
+  })
+
+  it('donne le lien du coffre principal', async () => {
+    const html = await (await fetch(await open())).text()
+    expect(html).toContain(`https://${HOST}/api/coffre#${'a'.repeat(64)}`)
+  })
+
+  it("ouvre un coffre, et n'en montre le lien qu'une fois", async () => {
+    const url = await open()
+    const added = shownToken(await add(url, 'Camille'))
+    expect(await guests.find(added)).not.toBeNull()
+
+    const later = await (await fetch(url)).text()
+    expect(later).toContain('Camille')
+    expect(later).not.toContain(added)
+    expect(await add(url, 'camille')).toContain('déjà un coffre')
+    expect(await guests.list()).toHaveLength(1)
+  })
+
+  it('affiche un nom tel quel, sans jamais l’exécuter', async () => {
+    const html = await add(await open(), '<img src=x onerror=alert(1)>')
+    expect(html).toContain('&lt;img')
+    expect(html).not.toContain('<img')
+  })
+
+  it("change le lien d'un coffre sans toucher à son contenu", async () => {
+    const url = await open()
+    const former = shownToken(await add(url, 'Camille'))
+    const vault = (await guests.list())[0]!.folder
+    await writeFile(join(folder, vault, 'notes.coffre'), 'contenu')
+
+    const renewed = shownToken(await post(url, { action: 'renouveler', coffre: vault }))
+    expect(await guests.find(former)).toBeNull()
+    expect((await (await guests.find(renewed))!.read())!.toString()).toBe('contenu')
+    // Une page restée ouverte désigne encore l'ancien dossier.
+    expect(await post(url, { action: 'renouveler', coffre: vault })).toContain('Recommence')
+    expect(restarts).toBe(0)
+  })
+
+  it('change le lien principal et relance le serveur, qui le garde en mémoire', async () => {
+    const html = await post(await open(), { action: 'renouveler', coffre: '' })
+    const token = (await readFile(join(folder, 'jeton'), 'utf8')).trim()
+    expect(html).toContain(`#${token}`)
+    expect(html).not.toContain('a'.repeat(64))
+    expect(restarts).toBe(1)
+  })
+
+  it('garde le lien affiché et le jeton du disque d’accord après un double clic', async () => {
+    const url = await open()
+    const renew = () => post(url, { action: 'renouveler', coffre: '' })
+    await Promise.all([renew(), renew(), renew()])
+    const token = (await readFile(join(folder, 'jeton'), 'utf8')).trim()
+    expect(await (await fetch(url)).text()).toContain(`#${token}`)
+  })
+
+  it('efface les anciennes versions du seul coffre demandé', async () => {
+    const url = await open()
+    await add(url, 'Camille')
+    const vault = (await guests.list())[0]!.folder
+    for (const path of ['', vault]) {
+      await mkdir(join(folder, path, 'historique'), { recursive: true })
+      await writeFile(join(folder, path, 'historique', '1.coffre'), 'ancien')
+      await writeFile(join(folder, path, 'notes.coffre'), 'actuel')
+    }
+    await post(url, { action: 'effacer', coffre: vault })
+    expect(await readdir(join(folder, vault, 'historique'))).toEqual([])
+    expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
+    expect(await readFile(join(folder, vault, 'notes.coffre'), 'utf8')).toBe('actuel')
+
+    // Rien hors des coffres connus, et rien par défaut.
+    await post(url, { action: 'effacer', coffre: `${vault}/../..` })
+    await post(url, { action: 'effacer' })
+    expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
+    await post(url, { action: 'effacer', coffre: '' })
+    expect(await readdir(join(folder, 'historique'))).toEqual([])
+  })
+
+  it("n'ouvre pas de coffre tant que l'adresse n'est pas connue", async () => {
+    connection = { step: 'https' }
+    const html = await add(await open(), 'Camille')
+    expect(html).toContain("Rien n'a été fait")
+    expect(html).not.toContain('http-equiv="refresh"')
+    expect(await guests.list()).toEqual([])
+  })
+
+  it("prévient de l'expiration, sauf si elle est désactivée", async () => {
+    const url = await open()
+    expect(await (await fetch(url)).text()).not.toContain('Disable key expiry')
+    connection = { ...ready, expires: new Date(Date.now() + 90 * 24 * 60 * 60_000) }
+    expect(await (await fetch(url)).text()).toContain('Disable key expiry')
+  })
+})
+
+it('un coffre retiré pendant sa préparation ne se rouvre pas', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'retire-'))
+  await expect(new VaultStorage(join(parent, 'retire')).prepare()).rejects.toThrow('ENOENT')
+  expect(await readdir(parent)).toEqual([])
+  await rm(parent, { recursive: true })
+})
+
+it('un programme qui ne veut pas s’arrêter est coupé, puis relancé', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'relance-'))
+  const starts = async () =>
+    (await readFile(join(folder, 'departs'), 'utf8').catch(() => '')).split('\n').length - 1
+  const processes = new Processes()
+  const program = processes.keep('sh', [
+    '-c',
+    `trap '' TERM; echo >> ${folder}/departs; while :; do sleep 0.1; done`,
+  ])
+  await expect.poll(starts).toBe(1)
+  program.restart()
+  await expect.poll(starts, { timeout: 12_000, interval: 200 }).toBe(2)
+  program.restart()
+  await processes.stop()
+  await rm(folder, { recursive: true })
+}, 20_000)

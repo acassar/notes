@@ -1,3 +1,4 @@
+import { mkdir } from 'node:fs/promises'
 import { GuestVaults } from './guests.ts'
 import { createVaultServer, VAULT_PATH } from './server.ts'
 import { VaultStorage } from './storage.ts'
@@ -27,8 +28,8 @@ if (maxMegabytes > LARGEST_VAULT) {
 const maxHistoryBytes = megabytes('MAX_HISTORIQUE_MB', 2000) * MEGABYTE
 
 const storage = new VaultStorage(DATA_DIR, maxHistoryBytes)
-const token = await storage
-  .prepare()
+const token = await mkdir(DATA_DIR, { recursive: true })
+  .then(() => storage.prepare())
   .then(() => loadToken(DATA_DIR))
   .catch((error: Error) => stop(`Dossier ${DATA_DIR} inutilisable : ${error.message}`))
 

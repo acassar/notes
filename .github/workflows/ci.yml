@@ -62,3 +62,66 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,scope=${{ matrix.target }},mode=max
+
+  homeassistant:
+    name: Add-on Home Assistant
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/notes-homeassistant
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - id: version
+        run: |
+          version=$(sed -n "s/^version: '\(.*\)'$/\1/p" homeassistant/notes/config.yaml)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # L'app n'y est pas, et le serveur se lance sans construction : quelques secondes par image.
+      - name: Démarrer l'image sur les deux architectures
+        run: |
+          mkdir data
+          echo '{"taille_max_mo":100,"historique_max_mo":500}' > data/options.json
+          for arch in amd64 arm64; do
+            docker buildx build --platform linux/$arch --target homeassistant --load -t essai:$arch .
+            docker run -d --name essai-$arch --platform linux/$arch \
+              -e INGRESS_ADDRESS=127.0.0.1 -v "$PWD/data:/data" essai:$arch
+            for _ in $(seq 30); do
+              sleep 2
+              docker exec essai-$arch wget -q -O /tmp/page http://127.0.0.1:8099 &&
+                docker exec essai-$arch grep -q 'Relier à Tailscale' /tmp/page && ok=$arch && break
+            done
+            docker logs essai-$arch
+            test "$ok" = $arch
+            docker exec essai-$arch wget -q -O /dev/null http://127.0.0.1:8080/api/sante
+            docker rm -f essai-$arch
+            sudo rm -rf data/tailscale data/notes
+          done
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Une version publiée ne change plus : Home Assistant ne propose une mise à jour que si le
+      # numéro augmente dans config.yaml.
+      - id: published
+        if: github.event_name == 'push'
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.version.outputs.version }}"; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@v6
+        if: github.event_name == 'push' && !steps.published.outputs.already
+        with:
+          context: .
+          target: homeassistant
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
