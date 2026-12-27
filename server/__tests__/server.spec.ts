@@ -158,15 +158,33 @@ describe('lancement par Node', () => {
 describe('historique', () => {
   const files = async () => (await readdir(join(folder, 'historique'))).toSorted()
 
-  it('garde la dernière version même si l’horloge a reculé', async () => {
-    const future = Array.from({ length: 40 }, (_, day) =>
-      new Date(Date.UTC(2090, 0, 1 + day)).toISOString().replaceAll(':', '-'),
+  it('sacrifie les plus vieilles versions quand le disque est plein', async () => {
+    const storage = new VaultStorage(folder)
+    const first = await storage.write(Buffer.from('un'), null)
+    if (!first.written) throw new Error('écriture refusée')
+    const internals = storage as unknown as { writeWhole(): Promise<void> }
+    vi.spyOn(internals, 'writeWhole').mockRejectedValueOnce(
+      Object.assign(new Error('plein'), { code: 'ENOSPC' }),
     )
-    for (const name of future) await writeFile(join(folder, 'historique', `${name}.coffre`), '')
-    await create('nouveau')
-    const newest = (await files()).at(-1)!
-    expect(newest).toBe('2090-02-09T00-00-00.001Z.coffre')
-    expect(await readFile(join(folder, 'historique', newest), 'utf8')).toBe('nouveau')
+    expect((await storage.write(Buffer.from('deux'), first.etag)).written).toBe(true)
+    expect((await storage.read())!.toString()).toBe('deux')
+    const [only, ...others] = await files()
+    expect(others).toEqual([])
+    expect(await readFile(join(folder, 'historique', only!), 'utf8')).toBe('deux')
+  })
+
+  it('se fie à l’ordre des versions, pas à l’horloge', () => {
+    // 40 jours dans le futur, puis l’horloge est remise à l’heure pour 12 envois sur deux jours.
+    const dates = [
+      ...Array.from({ length: 40 }, (_, day) => new Date(Date.UTC(2090, 0, 1 + day))),
+      ...Array.from({ length: 12 }, (_, n) => new Date(Date.UTC(2026, 0, n < 6 ? 1 : 2, n))),
+    ]
+    const names = dates.map(
+      (date, n) => `${String(n).padStart(8, '0')}_${date.toISOString().slice(0, 13)}.coffre`,
+    )
+    const removed = outdated(names)
+    expect(names.slice(-10).filter((name) => removed.includes(name))).toEqual([])
+    expect(names.length - removed.length).toBe(10 + 28)
   })
 
   it('ne laisse pas de fichier à moitié écrit, et le dit si le coffre n’est pas enregistré', async () => {
@@ -190,12 +208,14 @@ describe('historique', () => {
     const days = Array.from({ length: 40 }, (_, day) =>
       new Date(Date.UTC(2026, 0, 1 + day)).toISOString().slice(0, 10),
     )
-    const names = days.flatMap((day) => [`${day}T08.coffre`, `${day}T20.coffre`])
+    const names = days.flatMap((day, n) =>
+      ['08', '20'].map(
+        (hour, half) => `${String(2 * n + half).padStart(8, '0')}_${day}T${hour}.coffre`,
+      ),
+    )
     const removed = new Set(outdated(names))
     const kept = names.filter((name) => !removed.has(name))
-    expect(kept).toEqual([
-      ...days.slice(10, 35).map((day) => `${day}T20.coffre`),
-      ...days.slice(35).flatMap((day) => [`${day}T08.coffre`, `${day}T20.coffre`]),
-    ])
+    const evenings = names.filter((name) => name.includes('T20'))
+    expect(kept).toEqual([...evenings.slice(10, 35), ...names.slice(70)])
   })
 })

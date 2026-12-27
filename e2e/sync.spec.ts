@@ -123,7 +123,9 @@ test('serveur : même coffre sur deux appareils, et un jeton faux est refusé', 
   await other.getByRole('button', { name: "J'ai déjà un coffre" }).click()
   await other.getByRole('button', { name: 'Sur un serveur' }).click()
   // Le lien de connexion remplit les deux champs, et le jeton ne reste pas affiché dans l'adresse.
-  await other.getByLabel('Adresse du coffre sur le serveur').fill(`${server.url}#${TOKEN}`)
+  await other.getByLabel('Adresse du coffre sur le serveur').click()
+  await other.keyboard.type(`${server.url}#${TOKEN}`)
+  await other.keyboard.press('Tab')
   await expect(other.getByLabel('Adresse du coffre sur le serveur')).toHaveValue(server.url)
   await expect(other.getByLabel("Jeton d'accès")).toHaveValue(TOKEN)
   await other.getByRole('button', { name: 'Continuer' }).click()

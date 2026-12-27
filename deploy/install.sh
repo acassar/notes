@@ -23,8 +23,10 @@ main() {
   curl -fsSL "$source_url/docker-compose.yml" -o docker-compose.yml.new
   mv docker-compose.yml.new docker-compose.yml
 
-  if [ ! -f .env ]; then
-    address=${SITE_ADDRESS:-}
+  address=${SITE_ADDRESS:-}
+  if [ -z "$address" ] && [ -f .env ]; then
+    echo "Réglages gardés : $(grep '^SITE_ADDRESS=' .env) (à changer dans $folder/.env)"
+  else
     if [ -z "$address" ]; then
       # Le script peut arriver par un tube : la réponse se lit au clavier, pas sur l'entrée standard.
       printf 'Domaine qui mène à cette machine (par exemple notes.exemple.fr) : ' >/dev/tty
@@ -33,9 +35,16 @@ main() {
     address=${address#https://}
     address=${address%/}
     case $address in
-      '' | *[!A-Za-z0-9.:-]*) fail "Cette adresse n'est pas un nom de domaine : « $address »" ;;
+      :80) ;; # derrière un proxy qui gère déjà HTTPS
+      *:*) fail "Donne le domaine sans port. Le port se règle avec HTTPS_PORT dans $folder/.env." ;;
+      '' | *[!A-Za-z0-9.-]*) fail "Ce n'est pas un nom de domaine : « $address »" ;;
     esac
-    echo "SITE_ADDRESS=$address" >.env
+    # Un domaine donné à nouveau remplace l'ancien, sans toucher aux autres réglages.
+    {
+      echo "SITE_ADDRESS=$address"
+      if [ -f .env ]; then grep -v '^SITE_ADDRESS=' .env || true; fi
+    } >.env.new
+    mv .env.new .env
   fi
 
   # Les réglages viennent de .env, pas d'une variable qui traînerait dans le terminal.

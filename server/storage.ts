@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /** Les toutes dernières versions, puis une par jour : de quoi rattraper une bêtise vue plus tard. */
 const RECENT_VERSIONS = 10
@@ -11,23 +11,28 @@ export const etagOf = (bytes: Buffer) => `"${createHash('sha256').update(bytes).
 /** `expected` : l'ETag que l'appareil a vu, ou null s'il pense qu'il n'y a pas encore de coffre. */
 export type WriteResult = { written: true; etag: string } | { written: false }
 
-/** Parmi des noms qui commencent par leur date ISO, ceux qu'on peut supprimer. */
+/**
+ * `00000042_2026-12-27T21-00-22.765Z.coffre` : le numéro donne l'ordre, la date ne sert qu'à garder
+ * une version par jour. Une horloge déréglée (fréquent sur un Raspberry Pi) ne mélange donc rien.
+ */
+const versionName = (rank: number, date: Date) =>
+  `${String(rank).padStart(8, '0')}_${date.toISOString().replaceAll(':', '-')}.coffre`
+const rankOf = (name: string) => Number(name.split('_')[0])
+const dayOf = (name: string) => name.split('_')[1]?.slice(0, 10)
+
+/** Parmi des noms de versions, ceux qu'on peut supprimer. */
 export function outdated(names: string[]) {
   const newestFirst = names.toSorted().toReversed()
   const kept = new Set(newestFirst.slice(0, RECENT_VERSIONS))
-  const lastOfDay = new Map<string, string>()
+  const days = new Set<string | undefined>()
   for (const name of newestFirst) {
-    const day = name.slice(0, 10)
-    if (!lastOfDay.has(day)) lastOfDay.set(day, name)
+    const day = dayOf(name)
+    if (days.has(day) || days.size === DAYS_KEPT) continue
+    days.add(day)
+    kept.add(name)
   }
-  for (const name of [...lastOfDay.values()].slice(0, DAYS_KEPT)) kept.add(name)
   return newestFirst.filter((name) => !kept.has(name))
 }
-
-/** `2026-12-27T21-00-22.765Z.coffre` : trié par nom, donc par date, et valable sur tout système. */
-const versionName = (time: number) => `${new Date(time).toISOString().replaceAll(':', '-')}.coffre`
-const versionTime = (name: string) =>
-  Date.parse(name.slice(0, -'.coffre'.length).replace(/T(\d\d)-(\d\d)-/, 'T$1:$2:'))
 
 /** Un coffre dans un dossier : `notes.coffre`, et ses versions passées dans `historique/`. */
 export class VaultStorage {
@@ -73,7 +78,7 @@ export class VaultStorage {
   private async replace(bytes: Buffer, expected: string | null): Promise<WriteResult> {
     const existing = await this.read()
     if ((existing ? etagOf(existing) : null) !== expected) return { written: false }
-    await this.writeWhole(this.current, bytes)
+    await this.writeMakingRoom(this.current, bytes)
     // Le coffre est en place : un historique en panne ne doit pas faire croire à un échec.
     await this.archive(bytes).catch((error) => console.error('Historique non tenu :', error))
     return { written: true, etag: etagOf(bytes) }
@@ -84,15 +89,24 @@ export class VaultStorage {
   }
 
   private async archive(bytes: Buffer) {
-    // Si l'horloge a reculé, la nouvelle version reste la dernière : sinon elle serait la première
-    // supprimée.
-    const latest = versionTime((await this.versions()).at(-1) ?? '') || 0
-    const name = versionName(Math.max(Date.now(), latest + 1))
-    try {
-      await this.writeWhole(join(this.history, name), bytes)
-    } finally {
-      // Même après un échec : sur un disque plein, c'est ce qui libère de la place.
-      for (const old of outdated(await this.versions())) await rm(join(this.history, old))
+    const latest = (await this.versions()).at(-1)
+    const name = versionName(latest ? rankOf(latest) + 1 : 1, new Date())
+    await this.writeMakingRoom(join(this.history, name), bytes)
+    for (const old of outdated(await this.versions())) await rm(join(this.history, old))
+  }
+
+  /** Disque plein : la synchro passe avant l'historique, dont on sacrifie les plus vieilles versions. */
+  private async writeMakingRoom(path: string, bytes: Buffer) {
+    const oldestFirst = await this.versions()
+    for (;;) {
+      try {
+        return await this.writeWhole(path, bytes)
+      } catch (error) {
+        const oldest = oldestFirst.shift()
+        if ((error as NodeJS.ErrnoException).code !== 'ENOSPC' || !oldest) throw error
+        console.error(`Disque plein : version ${oldest} supprimée.`)
+        await rm(join(this.history, oldest))
+      }
     }
   }
 
@@ -108,9 +122,20 @@ export class VaultStorage {
         await file.close()
       }
       await rename(temporary, path)
+      await this.syncFolder(dirname(path))
     } catch (error) {
       await rm(temporary, { force: true })
       throw error
+    }
+  }
+
+  /** Sans cela, une coupure de courant pourrait annuler un renommage déjà confirmé à l'appareil. */
+  private async syncFolder(path: string) {
+    try {
+      const folder = await open(path)
+      await folder.sync().finally(() => folder.close())
+    } catch {
+      // Certains systèmes ne savent pas le faire sur un dossier : le coffre, lui, est bien écrit.
     }
   }
 }

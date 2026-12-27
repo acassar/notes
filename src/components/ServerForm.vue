@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import type { ServerSettings } from '@/sync/serverProvider'
 
 const { busy = false } = defineProps<{ action: string; busy?: boolean }>()
@@ -7,17 +7,17 @@ const emit = defineEmits<{ submit: [settings: ServerSettings] }>()
 const url = ref('')
 const token = ref('')
 
-// Le lien de connexion donné par le serveur : « adresse#jeton ».
-watch(
-  url,
-  (value) => {
-    const [address, secret] = value.split('#', 2)
-    if (!secret) return
-    url.value = address!
-    token.value = secret
-  },
-  { flush: 'sync' },
-)
+/** Range le lien de connexion donné par le serveur, « adresse#jeton », dans les deux champs. */
+function splitLink() {
+  const [address, secret] = url.value.trim().split('#', 2)
+  if (!secret) return
+  url.value = address!
+  token.value = secret
+}
+/** Tout de suite si le lien est collé ; s'il est tapé, seulement une fois le champ quitté. */
+const onInput = (event: Event) => {
+  if ((event as InputEvent).inputType === 'insertFromPaste') splitLink()
+}
 
 const submit = () => emit('submit', { url: url.value.trim(), token: token.value.trim() })
 </script>
@@ -38,6 +38,8 @@ const submit = () => emit('submit', { url: url.value.trim(), token: token.value.
       Adresse du coffre sur le serveur
       <input
         v-model="url"
+        @input="onInput"
+        @change="splitLink"
         type="url"
         required
         placeholder="https://notes.exemple.fr/api/coffre"

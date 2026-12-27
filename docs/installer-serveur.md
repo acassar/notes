@@ -56,6 +56,7 @@ occuper jusqu'à quarante fois la taille du coffre.
 
 ## Cas particuliers
 
+- **Tu t'es trompé de domaine.** Corrige `SITE_ADDRESS` dans `.env`, puis relance l'installation.
 - **Tu as déjà un proxy qui gère HTTPS.** Dans `.env`, mets `SITE_ADDRESS=:80` et `HTTP_PORT=8080`
   (et `HTTPS_PORT=8443` si le 443 est pris), puis `docker compose up -d`. Dirige ton domaine vers le
   port 8080. Dans le lien, remplace `<ton domaine>` par le tien.
