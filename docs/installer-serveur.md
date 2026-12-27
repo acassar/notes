@@ -77,6 +77,8 @@ suite. Dans ce cas, crée un nouveau coffre et importes-y tes notes en Markdown.
 - **Tu as déjà un proxy qui gère HTTPS.** Dans `.env`, mets `SITE_ADDRESS=:80` et `HTTP_PORT=8080`
   (et `HTTPS_PORT=8443` si le 443 est pris), puis `docker compose up -d`. Dirige ton domaine vers le
   port 8080. Dans le lien, remplace `<ton domaine>` par le tien.
+  Avec nginx, ajoute `client_max_body_size 100m;` (1 Mo par défaut, trop peu pour un coffre) et
+  `gzip off;` pour `/api/`. Quel que soit le proxy, ne compresse pas `/api/` : la synchro échouerait.
 - **Beaucoup d'images.** Un coffre peut faire 100 Mo. `MAX_MB=200` dans `.env` double la limite.
 - **Sans script.** Télécharge [`docker-compose.yml`](../deploy/docker-compose.yml), écris
   `SITE_ADDRESS=notes.exemple.fr` dans un fichier `.env` à côté, puis `docker compose up -d`.

@@ -80,7 +80,9 @@ export function createVaultServer({ storage, token, maxBytes }: ServerOptions) {
     return answer(405)
   }
 
-  return createServer((request, response) => {
+  // Node coupe un envoi au bout de cinq minutes : trop court pour un gros coffre sur une connexion
+  // lente. Le corps n'est lu qu'après vérification du jeton.
+  return createServer({ requestTimeout: 60 * 60_000 }, (request, response) => {
     handle(request, response).catch((error: unknown) => {
       // L'appareil est parti au milieu de l'envoi : rien n'a été écrit, et personne n'écoute plus.
       if (response.destroyed || request.errored) return

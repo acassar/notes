@@ -38,6 +38,9 @@ main() {
       :80) ;; # derrière un proxy qui gère déjà HTTPS
       *:*) fail "Donne le domaine sans port. Le port se règle avec HTTPS_PORT dans $folder/.env." ;;
       '' | *[!A-Za-z0-9.-]*) fail "Ce n'est pas un nom de domaine : « $address »" ;;
+      localhost) ;; # pour essayer sur cette machine
+      *[!0-9.]*.*) ;;
+      *) fail "Il faut un vrai domaine (notes.exemple.fr) : HTTPS ne marche ni avec une adresse IP ni avec « $address »." ;;
     esac
     # Un domaine donné à nouveau remplace l'ancien, sans toucher aux autres réglages.
     {
