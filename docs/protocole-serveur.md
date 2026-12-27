@@ -1,6 +1,7 @@
 # Protocole du serveur de synchro
 
-Le serveur range un seul bloc d'octets par coffre, sans l'interpréter. La fusion des
+Le serveur range un seul bloc d'octets par coffre, sans l'interpréter. Il est
+chiffré, sauf si la personne a choisi de ne pas chiffrer ses notes : le serveur ne peut pas le savoir. La fusion des
 notes se fait dans l'app. Il a donc une seule responsabilité : ne jamais remplacer une version que
 l'appareil n'a pas vue.
 
@@ -59,7 +60,9 @@ qu'affiche `server/lien.ts`.
 
 ## Conseils
 
-- Garder les dernières versions du bloc : c'est une sauvegarde gratuite.
+- Garder les dernières versions du bloc : c'est une sauvegarde gratuite. Mais si la personne chiffre
+  ses notes après coup, les versions d'avant restent lisibles : prévoir un moyen de les effacer. Avec
+  le serveur fourni, voir [« Effacer l'historique »](installer-serveur.md#effacer-lhistorique).
 - Prévoir au moins 50 Mo par requête, les images voyagent dans le coffre.
 - Si le coffre devient trop gros pour être renvoyé en entier, la suite logique est un bloc par note.
   Il suffira d'un autre `SyncProvider` (`src/sync/provider.ts`).

@@ -54,6 +54,17 @@ supprimé depuis : la fusion garde toujours le plus récent. Pour revenir en arr
 L'historique vit sur la même machine que le coffre : copie-le ailleurs de temps en temps. Il peut
 occuper jusqu'à quarante fois la taille du coffre.
 
+## Effacer l'historique
+
+Si tu as utilisé le serveur sans chiffrement, puis choisi de chiffrer tes notes, les anciennes versions
+restent lisibles sur le serveur. Une fois la synchro à jour sur tous tes appareils, efface-les :
+
+```bash
+docker compose exec sync sh -c 'rm -f /data/historique/*'
+```
+
+Pense aussi aux copies que tu as faites ailleurs.
+
 ## Cas particuliers
 
 - **Tu t'es trompé de domaine.** Corrige `SITE_ADDRESS` dans `.env`, puis relance l'installation.

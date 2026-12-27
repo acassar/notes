@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 /** Les toutes dernières versions, puis une par jour : de quoi rattraper une bêtise vue plus tard. */
 const RECENT_VERSIONS = 10
 const DAYS_KEPT = 30
+const VERSIONS_NEVER_SACRIFICED = 3
 
 export const etagOf = (bytes: Buffer) => `"${createHash('sha256').update(bytes).digest('hex')}"`
 
@@ -95,18 +96,27 @@ export class VaultStorage {
     for (const old of outdated(await this.versions())) await rm(join(this.history, old))
   }
 
-  /** Disque plein : la synchro passe avant l'historique, dont on sacrifie les plus vieilles versions. */
+  /**
+   * Disque plein : la synchro passe avant l'historique, dont on sacrifie les plus vieilles versions.
+   * Jamais les dernières, et jamais pour rien : seulement si la place gagnée suffit.
+   */
   private async writeMakingRoom(path: string, bytes: Buffer) {
-    const oldestFirst = await this.versions()
-    for (;;) {
-      try {
-        return await this.writeWhole(path, bytes)
-      } catch (error) {
-        const oldest = oldestFirst.shift()
-        if ((error as NodeJS.ErrnoException).code !== 'ENOSPC' || !oldest) throw error
-        console.error(`Disque plein : version ${oldest} supprimée.`)
-        await rm(join(this.history, oldest))
+    try {
+      return await this.writeWhole(path, bytes)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOSPC') throw error
+      const { bavail, bsize } = await statfs(this.folder)
+      let free = bavail * bsize
+      const sacrificed: string[] = []
+      for (const name of (await this.versions()).slice(0, -VERSIONS_NEVER_SACRIFICED)) {
+        if (free > bytes.length + bsize) break
+        free += (await stat(join(this.history, name))).size
+        sacrificed.push(name)
       }
+      if (!sacrificed.length || free <= bytes.length + bsize) throw error
+      console.error(`Disque plein : ${sacrificed.length} ancienne(s) version(s) supprimée(s).`)
+      for (const name of sacrificed) await rm(join(this.history, name))
+      return await this.writeWhole(path, bytes)
     }
   }
 

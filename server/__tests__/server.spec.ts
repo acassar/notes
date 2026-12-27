@@ -9,6 +9,27 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createVaultServer } from '../server.ts'
 import { outdated, VaultStorage } from '../storage.ts'
+import { loadToken } from '../token.ts'
+
+/** De quoi simuler un disque plein. */
+const disk = vi.hoisted(() => ({
+  free: null as number | null,
+  versionSize: null as number | null,
+}))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    statfs: async (path: string) => {
+      const { bavail, bsize } = await real.statfs(path)
+      return disk.free === null ? { bavail, bsize } : { bavail: disk.free, bsize: 4096 }
+    },
+    stat: async (path: string) => {
+      const { size } = await real.stat(path)
+      return { size: disk.versionSize ?? size }
+    },
+  }
+})
 
 const TOKEN = 'jeton-de-test'
 const MAX_BYTES = 1000
@@ -27,6 +48,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  Object.assign(disk, { free: null, versionSize: null })
   server.closeAllConnections()
   await new Promise((resolve) => server.close(resolve))
   await rm(folder, { recursive: true })
@@ -135,6 +157,13 @@ describe('lancement par Node', () => {
       },
     })
 
+  it('remplace un jeton resté vide après un démarrage raté', async () => {
+    await writeFile(join(folder, 'jeton'), '')
+    const token = await loadToken(folder)
+    expect(token).toMatch(/^[0-9a-f]{64}$/)
+    expect(await loadToken(folder)).toBe(token)
+  })
+
   it('crée un jeton, le donne dans le lien, et s’arrête proprement', async () => {
     const child = launch('main.ts')
     const [output] = await once(child.stdout, 'data')
@@ -158,19 +187,37 @@ describe('lancement par Node', () => {
 describe('historique', () => {
   const files = async () => (await readdir(join(folder, 'historique'))).toSorted()
 
-  it('sacrifie les plus vieilles versions quand le disque est plein', async () => {
+  it('sur un disque plein, sacrifie de vieilles versions, mais jamais les dernières', async () => {
     const storage = new VaultStorage(folder)
-    const first = await storage.write(Buffer.from('un'), null)
-    if (!first.written) throw new Error('écriture refusée')
+    let etag: string | null = null
+    const save = async (text: string) => {
+      const result = await storage.write(Buffer.from(text), etag)
+      if (result.written) etag = result.etag
+      return result.written
+    }
+    for (const text of ['1', '2', '3', '4', '5']) await save(text)
     const internals = storage as unknown as { writeWhole(): Promise<void> }
-    vi.spyOn(internals, 'writeWhole').mockRejectedValueOnce(
-      Object.assign(new Error('plein'), { code: 'ENOSPC' }),
-    )
-    expect((await storage.write(Buffer.from('deux'), first.etag)).written).toBe(true)
-    expect((await storage.read())!.toString()).toBe('deux')
-    const [only, ...others] = await files()
-    expect(others).toEqual([])
-    expect(await readFile(join(folder, 'historique', only!), 'utf8')).toBe('deux')
+    const fullOnce = () =>
+      vi
+        .spyOn(internals, 'writeWhole')
+        .mockRejectedValueOnce(Object.assign(new Error('plein'), { code: 'ENOSPC' }))
+
+    // Le disque de test a de la place : rien à y gagner, donc rien n’est supprimé.
+    fullOnce()
+    await expect(save('6')).rejects.toThrow('plein')
+    expect(await files()).toHaveLength(5)
+
+    disk.free = 0
+    disk.versionSize = 5000
+    fullOnce()
+    expect(await save('6')).toBe(true)
+    expect((await storage.read())!.toString()).toBe('6')
+    expect(await files()).toHaveLength(5)
+
+    disk.versionSize = 1
+    fullOnce()
+    await expect(save('7')).rejects.toThrow('plein')
+    expect(await files()).toHaveLength(5)
   })
 
   it('se fie à l’ordre des versions, pas à l’horloge', () => {

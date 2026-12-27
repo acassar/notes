@@ -25,7 +25,7 @@ pnpm dev        # http://localhost:5173
 
 Une commande installe l'app et son serveur de synchro sur une machine qui a Docker et un domaine :
 voir [docs/installer-serveur.md](docs/installer-serveur.md). Les images sont publiées à chaque
-changement de `main`. Pour construire depuis les sources :
+changement de `main` (elles doivent rester publiques dans les réglages des paquets GitHub). Pour construire depuis les sources :
 
 ```bash
 cd deploy

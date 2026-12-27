@@ -24,7 +24,7 @@ main() {
   mv docker-compose.yml.new docker-compose.yml
 
   address=${SITE_ADDRESS:-}
-  if [ -z "$address" ] && [ -f .env ]; then
+  if [ -z "$address" ] && grep -qs '^SITE_ADDRESS=.' .env; then
     echo "Réglages gardés : $(grep '^SITE_ADDRESS=' .env) (à changer dans $folder/.env)"
   else
     if [ -z "$address" ]; then

@@ -1,17 +1,19 @@
 import { randomBytes } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** Le jeton est créé au premier démarrage : rien à inventer, et jamais un jeton faible. */
 export async function loadToken(folder: string) {
   const path = join(folder, 'jeton')
-  try {
-    // « wx » : ne remplace jamais un jeton existant.
-    await writeFile(path, `${randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-  }
-  const token = (await readFile(path, 'utf8')).trim()
-  if (!token) throw new Error(`${path} est vide : supprime-le pour en créer un autre`)
+  const existing = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  })
+  if (existing.trim()) return existing.trim()
+
+  // Écrit à côté puis renommé : un premier démarrage raté ne laisse pas un jeton vide.
+  const token = randomBytes(32).toString('hex')
+  await writeFile(`${path}.tmp`, `${token}\n`, { mode: 0o600, flush: true })
+  await rename(`${path}.tmp`, path)
   return token
 }
