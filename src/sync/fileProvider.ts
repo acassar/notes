@@ -56,8 +56,7 @@ export class FileProvider implements SyncProvider {
   }
 
   private async file(): Promise<File> {
-    for (const { handle, done } of landing)
-      if (await handle.isSameEntry(this.handle)) await done
+    for (const { handle, done } of landing) if (await handle.isSameEntry(this.handle)) await done
     this.stopIfCancelled()
     if ((await this.handle.queryPermission({ mode: 'readwrite' })) !== 'granted')
       throw new PermissionNeededError()

@@ -262,6 +262,23 @@ test('disque figé : une demande abandonnée en verrouillant n’enlève pas le 
   await expect(page.getByRole('button', { name: 'Verrouiller' })).toBeVisible()
 })
 
+test('disque figé : verrouiller pendant le premier branchement prévient au retour', async ({
+  page,
+}) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await settings(page)
+  await freezeDisk(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await page.waitForFunction(() => (window as unknown as { stuck: unknown[] }).stuck.length > 0)
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await page.getByRole('button', { name: 'Verrouiller' }).click()
+  await unlock(page)
+  await expect(page.getByText("La synchro n'a pas eu le temps de se brancher.")).toBeVisible()
+  await thawDisk(page)
+  await expect(page.locator('nav button.badge')).toContainText('Sur cet appareil')
+})
+
 test('serveur éteint : on voit ce qui attend, même après une fermeture', async ({ page }) => {
   test.slow()
   const server = await startServer(TOKEN)

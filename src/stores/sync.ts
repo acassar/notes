@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { showToast } from '@/composables/useToast'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
@@ -109,6 +110,8 @@ export const useSyncStore = defineStore('sync', () => {
   let next: SyncOptions = {}
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
+  /** Verrouillé avant la fin du premier branchement : il n'a pas été retenu, il faut le dire. */
+  let interrupted = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function run(options: SyncOptions = {}): Promise<void> {
@@ -331,8 +334,10 @@ export const useSyncStore = defineStore('sync', () => {
     () => vault.status,
     (now) => {
       closing = false
-      if (now === 'open') void resume()
-      else detach()
+      if (now !== 'open') return detach()
+      if (interrupted) showToast("La synchro n'a pas eu le temps de se brancher. Recommence.")
+      interrupted = false
+      void resume()
     },
   )
   vault.beforeLock.add(async () => {
@@ -343,6 +348,7 @@ export const useSyncStore = defineStore('sync', () => {
     await Promise.race([running, tooLong])
     clearTimeout(timeout)
     // Un disque figé peut ne jamais répondre : on ferme sans lui.
+    interrupted = !!engine && status.value !== 'ok' && !(await getMeta('target'))
     engine?.cancel()
   })
   setInterval(() => {
