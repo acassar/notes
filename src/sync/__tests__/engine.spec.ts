@@ -1,13 +1,18 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Bytes } from '@/crypto/bytes'
-import { createVault, DamagedDataError, type VaultHeader } from '@/crypto/vault'
+import {
+  createVault,
+  DamagedDataError,
+  type EncryptedHeader,
+  type VaultHeader,
+} from '@/crypto/vault'
 import type { Item, Notebook } from '@/model/items'
 import { OtherVaultError, SyncEngine, type LocalVault } from '../engine'
 import { RemoteChangedError, type SyncProvider } from '../provider'
 import { NotAVaultError, readHeader } from '../vaultFile'
 
-let header: VaultHeader
+let header: EncryptedHeader
 let key: CryptoKey
 beforeAll(async () => {
   ;({ header, key } = await createVault('une phrase'))
@@ -41,7 +46,7 @@ class Memory implements SyncProvider {
 
 class Device implements LocalVault {
   key = key
-  own = header
+  own: VaultHeader = header
   map = new Map<string, Item>()
   count = 0
   engine: SyncEngine
@@ -137,8 +142,8 @@ describe('synchro', () => {
     a.own = { ...header, updatedAt: header.updatedAt + 1000, wrappedKey: 'nouvelle' }
     await a.engine.sync({ full: true })
     await b.engine.sync()
-    expect(b.own.wrappedKey).toBe('nouvelle')
-    expect(readHeader(remote.bytes!).wrappedKey).toBe('nouvelle')
+    expect(b.own).toMatchObject({ wrappedKey: 'nouvelle' })
+    expect(readHeader(remote.bytes!)).toMatchObject({ wrappedKey: 'nouvelle' })
   })
 
   it("n'écrase pas un fichier vidé, tronqué ou étranger sans accord", async () => {

@@ -4,12 +4,22 @@
  * Une clé maîtresse aléatoire (AES-256-GCM) chiffre toutes les notes. Elle est elle-même chiffrée
  * deux fois dans l'en-tête : par une clé dérivée de la phrase secrète (Argon2id), et par une clé
  * dérivée de la clé de secours (HKDF). Changer de phrase ne rechiffre donc que l'en-tête.
+ *
+ * On peut aussi choisir de ne rien chiffrer. Ce choix a sa propre valeur, NO_ENCRYPTION, à la place
+ * de la clé : une clé absente par erreur fait échouer l'écriture au lieu de laisser passer du clair.
  */
 import { argon2id } from 'hash-wasm'
 import { concat, fromBase64, randomBytes, toBase64, utf8, type Bytes } from './bytes'
 import { createRecoveryKey, normalizeRecoveryKey } from './recoveryKey'
 
-export interface VaultHeader {
+export interface PlainHeader {
+  vaultId: string
+  updatedAt: number
+  encrypted: false
+}
+
+export interface EncryptedHeader {
+  encrypted?: true
   vaultId: string
   /** Change avec la phrase secrète : l'en-tête le plus récent l'emporte à la synchro. */
   updatedAt: number
@@ -18,6 +28,13 @@ export interface VaultHeader {
   recoveryWrappedKey: string
 }
 
+export type VaultHeader = EncryptedHeader | PlainHeader
+
+export const NO_ENCRYPTION = 'aucun-chiffrement'
+export type VaultKey = CryptoKey | typeof NO_ENCRYPTION
+
+export const isPlain = (header: VaultHeader): header is PlainHeader => header.encrypted === false
+
 export class WrongSecretError extends Error {}
 export class DamagedDataError extends Error {}
 
@@ -25,14 +42,16 @@ const IV_LENGTH = 12
 export const MIN_PASSPHRASE_LENGTH = 10
 const KDF_DEFAULTS = { memoryKiB: 64 * 1024, passes: 3 }
 
-export async function seal(key: CryptoKey, plain: Bytes, context: string): Promise<Bytes> {
+export async function seal(key: VaultKey, plain: Bytes, context: string): Promise<Bytes> {
+  if (key === NO_ENCRYPTION) return plain
   const iv = randomBytes(IV_LENGTH)
   const params = { name: 'AES-GCM', iv, additionalData: utf8(context) }
   return concat(iv, new Uint8Array(await crypto.subtle.encrypt(params, key, plain)))
 }
 
 /** `context` doit être celui du chiffrement : un bloc déplacé ailleurs ne s'ouvre pas. */
-export async function open(key: CryptoKey, sealed: Bytes, context: string): Promise<Bytes> {
+export async function open(key: VaultKey, sealed: Bytes, context: string): Promise<Bytes> {
+  if (key === NO_ENCRYPTION) return sealed
   const params = {
     name: 'AES-GCM',
     iv: sealed.subarray(0, IV_LENGTH),
@@ -49,7 +68,10 @@ const importAes = (raw: Bytes) =>
   // Non extractible : même la page ne peut pas relire la clé une fois importée.
   crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])
 
-async function keyFromPassphrase(passphrase: string, kdf: VaultHeader['kdf']): Promise<CryptoKey> {
+async function keyFromPassphrase(
+  passphrase: string,
+  kdf: EncryptedHeader['kdf'],
+): Promise<CryptoKey> {
   // L'en-tête vient d'un fichier : on refuse les réglages absurdes avant d'allouer la mémoire.
   if (kdf.name !== 'argon2id' || kdf.memoryKiB > 1024 * 1024 || kdf.passes > 20)
     throw new DamagedDataError('Réglages de chiffrement inconnus.')
@@ -93,7 +115,7 @@ async function unwrap(key: CryptoKey, wrapped: string, context: string): Promise
   }
 }
 
-const masterFromPassphrase = async (header: VaultHeader, passphrase: string) =>
+const masterFromPassphrase = async (header: EncryptedHeader, passphrase: string) =>
   unwrap(
     await keyFromPassphrase(passphrase, header.kdf),
     header.wrappedKey,
@@ -105,7 +127,7 @@ export async function createVault(passphrase: string) {
   const master = randomBytes(32)
   const recoveryKey = createRecoveryKey()
   const recovery = await keyFromRecovery(normalizeRecoveryKey(recoveryKey)!, vaultId)
-  const header: VaultHeader = {
+  const header: EncryptedHeader = {
     vaultId,
     updatedAt: Date.now(),
     ...(await wrapWithPassphrase(master, passphrase, vaultId)),
@@ -114,14 +136,22 @@ export async function createVault(passphrase: string) {
   return { header, key: await importAes(master), recoveryKey }
 }
 
-export const unlockVault = async (header: VaultHeader, passphrase: string): Promise<CryptoKey> =>
-  importAes(await masterFromPassphrase(header, passphrase))
+export const createPlainHeader = (): PlainHeader => ({
+  vaultId: crypto.randomUUID(),
+  updatedAt: Date.now(),
+  encrypted: false,
+})
+
+export const unlockVault = async (
+  header: EncryptedHeader,
+  passphrase: string,
+): Promise<CryptoKey> => importAes(await masterFromPassphrase(header, passphrase))
 
 export async function changePassphrase(
-  header: VaultHeader,
+  header: EncryptedHeader,
   current: string,
   next: string,
-): Promise<VaultHeader> {
+): Promise<EncryptedHeader> {
   const master = await masterFromPassphrase(header, current)
   return {
     ...header,
@@ -131,7 +161,7 @@ export async function changePassphrase(
 }
 
 /** Phrase oubliée : la clé de secours ouvre le coffre et impose une nouvelle phrase. */
-export async function recoverVault(header: VaultHeader, typedKey: string, next: string) {
+export async function recoverVault(header: EncryptedHeader, typedKey: string, next: string) {
   const normalized = normalizeRecoveryKey(typedKey)
   if (!normalized) throw new WrongSecretError()
   const recovery = await keyFromRecovery(normalized, header.vaultId)

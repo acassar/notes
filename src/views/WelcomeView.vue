@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { ref, useTemplateRef } from 'vue'
-import { ArrowLeft } from '@lucide/vue'
+import { ArrowLeft, ChevronRight } from '@lucide/vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
+import RecoveryKey from '@/components/RecoveryKey.vue'
 import ServerForm from '@/components/ServerForm.vue'
+import { PLACES, type Place } from '@/composables/usePlace'
 import { showToast } from '@/composables/useToast'
 import type { Bytes } from '@/crypto/bytes'
-import { unlockVault, WrongSecretError, type VaultHeader } from '@/crypto/vault'
+import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/vault'
 import { explainSyncError, useSyncStore } from '@/stores/sync'
 import { useVaultStore } from '@/stores/vault'
 import { askPermission, canPickFiles, pickFile } from '@/sync/fileProvider'
-import { ProviderError } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, readHeader } from '@/sync/vaultFile'
 
-type Step = 'start' | 'create' | 'recovery' | 'where' | 'server' | 'open'
+type Step = 'start' | 'file' | 'server' | 'plain' | 'create' | 'recovery' | 'open'
 
 const vault = useVaultStore()
 const sync = useSyncStore()
@@ -21,9 +22,24 @@ const step = ref<Step>('start')
 const busy = ref(false)
 const problem = ref('')
 
+/** Où brancher la synchro une fois le coffre ouvert ; vide : nulle part. */
+let target: { handle?: FileSystemFileHandle; server?: ServerSettings } = {}
+
+const FIRST_STEP: Record<Place, Step> = {
+  device: 'create',
+  file: 'file',
+  server: 'server',
+  plain: 'plain',
+}
+
 function go(next: Step) {
   problem.value = ''
   step.value = next
+}
+
+function choose(place: Place) {
+  target = {}
+  go(FIRST_STEP[place])
 }
 
 async function attempt(work: () => Promise<void>) {
@@ -41,11 +57,27 @@ async function attempt(work: () => Promise<void>) {
   }
 }
 
+async function connectTarget(established: boolean) {
+  const { handle, server } = target
+  const connected = handle
+    ? await sync.connectFile(handle, established)
+    : !server || (await sync.connectServer(server, established))
+  if (!connected) showToast('Notes ouvertes, mais la synchro reste à régler dans les réglages.')
+}
+
 // --- Nouveau coffre ------------------------------------------------------------------------
 
 const recoveryKey = ref('')
-const noted = ref(false)
 let finish: () => Promise<void>
+
+// Le sélecteur de fichiers s'ouvre tout de suite : le navigateur l'exige juste après un clic.
+const createFile = () =>
+  attempt(async () => {
+    const handle = await pickFile('create')
+    if (!handle) return
+    target = { handle }
+    go('create')
+  })
 
 const create = (passphrase: string) =>
   attempt(async () => {
@@ -55,62 +87,71 @@ const create = (passphrase: string) =>
     go('recovery')
   })
 
-async function copyKey() {
-  await navigator.clipboard.writeText(recoveryKey.value)
-  showToast('Clé copiée. Range-la ailleurs que dans tes notes.')
-}
+const openCreated = () =>
+  attempt(async () => {
+    await finish()
+    await connectTarget(false)
+  })
+
+const createPlain = (where: 'device' | 'file') =>
+  attempt(async () => {
+    if (where === 'file') {
+      const handle = await pickFile('create-plain')
+      if (!handle) return
+      target = { handle }
+    }
+    await vault.createPlain()
+    await connectTarget(false)
+  })
 
 // --- Coffre existant -------------------------------------------------------------------------
 
-interface Found {
-  bytes: Bytes
-  header: VaultHeader
-  handle?: FileSystemFileHandle
-  server?: ServerSettings
-}
-let found: Found
+let found: Bytes
 const passphrase = ref('')
 const picker = useTemplateRef('picker')
 
-function use(bytes: Bytes, from: Pick<Found, 'handle' | 'server'> = {}) {
-  found = { bytes, header: readHeader(bytes), ...from }
+async function use(bytes: Bytes) {
+  found = bytes
   passphrase.value = ''
-  go('open')
+  if (isPlain(readHeader(bytes))) await openFound()
+  else go('open')
 }
 
 const chooseFile = () =>
   attempt(async () => {
     if (!canPickFiles()) return picker.value?.click()
     const handle = await pickFile('open')
-    if (handle) use(new Uint8Array(await (await handle.getFile()).arrayBuffer()), { handle })
+    if (!handle) return
+    target = { handle }
+    await use(new Uint8Array(await (await handle.getFile()).arrayBuffer()))
   })
 
 const readPicked = (event: Event) =>
   attempt(async () => {
-    const file = (event.target as HTMLInputElement).files?.[0]
-    if (file) use(new Uint8Array(await file.arrayBuffer()))
+    const input = event.target as HTMLInputElement
+    const file = input.files?.[0]
+    target = {}
+    if (file) await use(new Uint8Array(await file.arrayBuffer()))
+    input.value = ''
   })
 
+/** Le serveur dit lui-même s'il faut ouvrir un coffre ou en créer un. */
 const reachServer = (server: ServerSettings) =>
   attempt(async () => {
     const remote = await new ServerProvider(server).read()
-    if (remote.status !== 'data')
-      throw new ProviderError("Ce serveur n'a pas encore de coffre. Crées-en un d'abord.")
-    use(remote.bytes, { server })
+    target = { server }
+    if (remote.status === 'data') await use(remote.bytes)
+    else go('create')
   })
 
-const openFound = () =>
-  attempt(async () => {
-    const { bytes, header, handle, server } = found
-    // Demandé avant le déverrouillage : l'accord du navigateur exige un clic tout récent.
-    if (handle) await askPermission(handle)
-    const key = await unlockVault(header, passphrase.value)
-    await vault.join(key, await decodeVault(key, bytes))
-    const connected = handle
-      ? await sync.connectFile(handle, true)
-      : !server || (await sync.connectServer(server, true))
-    if (!connected) showToast('Notes ouvertes, mais la synchro reste à régler dans les réglages.')
-  })
+async function openFound() {
+  // Demandé avant le déverrouillage : l'accord du navigateur exige un clic tout récent.
+  if (target.handle) await askPermission(target.handle)
+  const header = readHeader(found)
+  const key = isPlain(header) ? NO_ENCRYPTION : await unlockVault(header, passphrase.value)
+  await vault.join(key, await decodeVault(key, found))
+  await connectTarget(true)
+}
 </script>
 
 <template>
@@ -121,59 +162,90 @@ const openFound = () =>
       </button>
 
       <template v-if="step === 'start'">
-        <img src="/favicon.svg" alt="" width="64" height="64" />
-        <h1>Tes notes, chiffrées avant de quitter l'appareil</h1>
-        <p>
-          Personne ne peut les lire sans ta phrase secrète, ni sur ton disque réseau, ni sur un
-          serveur. Elles marchent aussi hors ligne.
+        <img src="/favicon.svg" alt="" width="56" height="56" />
+        <div class="intro">
+          <h1>Où veux-tu garder tes notes ?</h1>
+          <p>Tu pourras changer d'avis dans les réglages, sans rien perdre.</p>
+        </div>
+        <ul class="places">
+          <li v-for="(place, id) in PLACES" :key="id">
+            <button :data-place="id" @click="choose(id)">
+              <span class="icon"><component :is="place.icon" :size="22" /></span>
+              <span class="about">
+                <strong>{{ place.label }}</strong>
+                <span>{{ place.explain }}</span>
+              </span>
+              <ChevronRight :size="18" />
+            </button>
+          </li>
+        </ul>
+        <p class="hint">
+          Tu as déjà des notes dans un fichier ou sur un serveur ? Choisis-le, elles s'ouvriront
+          ici.
         </p>
-        <button class="button primary" @click="go('create')">Commencer</button>
-        <button class="button" @click="go('where')">J'ai déjà un coffre</button>
       </template>
 
-      <template v-else-if="step === 'create'">
-        <h1>Choisis ta phrase secrète</h1>
-        <p>Elle sert à déverrouiller tes notes sur tous tes appareils.</p>
-        <NewPassphrase action="Créer mon coffre" :busy @submit="create" />
-      </template>
-
-      <template v-else-if="step === 'recovery'">
-        <h1>Note ta clé de secours</h1>
-        <p>
-          Elle est le seul moyen de rouvrir tes notes si tu oublies ta phrase. Elle ne sera plus
-          jamais affichée.
-        </p>
-        <output class="key">{{ recoveryKey }}</output>
-        <button class="button" @click="copyKey">Copier la clé</button>
-        <label class="check">
-          <input v-model="noted" type="checkbox" /> Je l'ai rangée en lieu sûr
-        </label>
-        <button class="button primary" :disabled="!noted || busy" @click="attempt(() => finish())">
-          Ouvrir mes notes
-        </button>
-      </template>
-
-      <template v-else-if="step === 'where'">
-        <h1>Où est ton coffre ?</h1>
-        <button class="button" :disabled="busy" @click="chooseFile">Dans un fichier</button>
-        <button class="button" @click="go('server')">Sur un serveur</button>
-        <p v-if="!canPickFiles()" class="hint">
+      <template v-else-if="step === 'file'">
+        <h1>Dans un fichier chiffré</h1>
+        <template v-if="canPickFiles()">
+          <p>
+            Choisis un dossier sur ton disque réseau. Sur tes autres appareils, tu ouvriras ce même
+            fichier.
+          </p>
+          <button class="button primary" :disabled="busy" @click="createFile">
+            Créer un nouveau fichier
+          </button>
+        </template>
+        <p v-else>
           Ce navigateur sait ouvrir le fichier, mais pas le tenir à jour. Pour une synchro
           automatique, utilise Chrome ou Edge.
         </p>
+        <button class="button" :disabled="busy" @click="chooseFile">
+          Ouvrir un fichier existant
+        </button>
         <input ref="picker" type="file" hidden @change="readPicked" />
       </template>
 
       <template v-else-if="step === 'server'">
-        <h1>Ton serveur</h1>
+        <h1>Sur un serveur</h1>
+        <p>S'il contient déjà tes notes, elles s'ouvriront. Sinon, on les y crée.</p>
         <ServerForm action="Continuer" :busy @submit="reachServer" />
       </template>
 
+      <template v-else-if="step === 'plain'">
+        <h1>Sans chiffrement</h1>
+        <p class="warning" role="note">
+          Toute personne qui a accès à cet appareil, ou à l'endroit où tu ranges tes notes, pourra
+          les lire. N'y mets ni mot de passe, ni rien de privé.
+        </p>
+        <p>Tu pourras les chiffrer plus tard dans les réglages.</p>
+        <button class="button" :disabled="busy" @click="createPlain('device')">
+          Garder sur cet appareil
+        </button>
+        <button v-if="canPickFiles()" class="button" :disabled="busy" @click="createPlain('file')">
+          Écrire dans un fichier lisible
+        </button>
+      </template>
+
+      <template v-else-if="step === 'create'">
+        <h1>Choisis ta phrase secrète</h1>
+        <p>Elle déverrouille tes notes, sur cet appareil et sur les prochains.</p>
+        <NewPassphrase action="Chiffrer mes notes" :busy @submit="create" />
+      </template>
+
+      <RecoveryKey
+        v-else-if="step === 'recovery'"
+        :recovery-key
+        action="Ouvrir mes notes"
+        :busy
+        @done="openCreated"
+      />
+
       <template v-else>
-        <h1>Coffre trouvé</h1>
-        <form @submit.prevent="openFound">
+        <h1>Tes notes sont là</h1>
+        <form @submit.prevent="attempt(openFound)">
           <label class="field">
-            Phrase secrète du coffre
+            Leur phrase secrète
             <input
               v-model="passphrase"
               type="password"
@@ -198,7 +270,7 @@ main {
   min-height: 100%;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 24px 20px;
 }
 .card,
 form {
@@ -206,11 +278,15 @@ form {
   gap: 18px;
 }
 .card {
-  width: min(430px, 100%);
+  width: min(460px, 100%);
 }
 h1 {
   font-size: 1.6rem;
   letter-spacing: -0.01em;
+}
+.intro {
+  display: grid;
+  gap: 6px;
 }
 .back {
   display: flex;
@@ -219,18 +295,58 @@ h1 {
   min-height: 40px;
   color: var(--muted);
 }
-.key {
-  /* Deux lignes de quatre groupes : plus facile à recopier. */
-  padding: 18px calc(50% - 10.5ch);
-  border-radius: var(--radius);
-  background: var(--seal-soft);
-  font: 600 1.1rem/1.7 var(--mono);
-  text-align: center;
-  user-select: all;
+.places {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.check {
+.places button {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+.places button > svg {
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .places button:hover {
+    border-color: var(--place);
+  }
+}
+.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: var(--place-soft);
+  color: var(--place);
+}
+.about {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.about strong {
+  font-weight: 620;
+}
+.about span {
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+.warning {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 13%, var(--surface));
 }
 </style>

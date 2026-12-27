@@ -10,7 +10,7 @@ export function useAutoLock() {
   let timer: ReturnType<typeof setInterval>
 
   function check() {
-    if (vault.status !== 'open' || vault.remembered || !values.lockAfter) return
+    if (vault.status !== 'open' || !vault.encrypted || vault.remembered || !values.lockAfter) return
     if (Date.now() - lastActivity > values.lockAfter * 60_000) void vault.lock()
   }
   // Les minuteries dorment en arrière-plan : on vérifie avant de compter le retour comme activité.

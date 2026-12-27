@@ -11,7 +11,7 @@ import {
   Star,
   Trash2,
 } from '@lucide/vue'
-import SyncBadge from './SyncBadge.vue'
+import PlaceBadge from './PlaceBadge.vue'
 import { askText } from '@/composables/useDialogs'
 import type { Notebook } from '@/model/items'
 import { useVaultStore } from '@/stores/vault'
@@ -96,10 +96,12 @@ async function addNotebook() {
     </div>
 
     <footer>
-      <SyncBadge />
+      <PlaceBadge />
       <div class="tools">
         <RouterLink to="/reglages" class="row"><Settings :size="18" /> Réglages</RouterLink>
-        <button class="row" @click="vault.lock()"><Lock :size="18" /> Verrouiller</button>
+        <button v-if="vault.encrypted" class="row" @click="vault.lock()">
+          <Lock :size="18" /> Verrouiller
+        </button>
       </div>
     </footer>
   </nav>

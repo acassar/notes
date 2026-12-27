@@ -44,3 +44,7 @@ async function pipe(bytes: Bytes, transform: CompressionStream | DecompressionSt
 
 export const gzip = (bytes: Bytes): Promise<Bytes> => pipe(bytes, new CompressionStream('gzip'))
 export const gunzip = (bytes: Bytes): Promise<Bytes> => pipe(bytes, new DecompressionStream('gzip'))
+
+export async function sha256(bytes: Bytes): Promise<string> {
+  return toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+}

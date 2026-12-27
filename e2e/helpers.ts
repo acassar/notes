@@ -2,13 +2,21 @@ import { expect, type Page } from '@playwright/test'
 
 export const PASSPHRASE = 'cheval agrafe batterie correct'
 
+export const choosePlace = (page: Page, name: string) =>
+  page.getByRole('listitem').getByRole('button', { name }).click()
+
 /** Rend la clé de secours affichée. */
 export async function createVault(page: Page) {
   await page.goto('/')
-  await page.getByRole('button', { name: 'Commencer' }).click()
+  await choosePlace(page, 'Sur cet appareil')
+  return finishCreation(page)
+}
+
+/** Depuis le choix de la phrase jusqu'aux notes. */
+export async function finishCreation(page: Page) {
   await page.getByLabel('Phrase secrète').fill(PASSPHRASE)
   await page.getByLabel('La même, encore une fois').fill(PASSPHRASE)
-  await page.getByRole('button', { name: 'Créer mon coffre' }).click()
+  await page.getByRole('button', { name: 'Chiffrer mes notes' }).click()
   const recoveryKey = (await page.locator('output').textContent())!.trim()
   await page.getByLabel("Je l'ai rangée en lieu sûr").check()
   await page.getByRole('button', { name: 'Ouvrir mes notes' }).click()

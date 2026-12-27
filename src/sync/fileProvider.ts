@@ -72,13 +72,15 @@ export class FileProvider implements SyncProvider {
 
 export const canPickFiles = () => 'showSaveFilePicker' in window && 'showOpenFilePicker' in window
 
-const FILE_NAME = 'mes-notes.coffre'
+const FILE_NAMES = { create: 'mes-notes.coffre', 'create-plain': 'mes-notes-lisibles.txt' }
 
 /** Rend null si la personne referme le sélecteur. */
-export async function pickFile(mode: 'create' | 'open'): Promise<FileSystemFileHandle | null> {
+export async function pickFile(
+  mode: 'create' | 'create-plain' | 'open',
+): Promise<FileSystemFileHandle | null> {
   try {
-    if (mode === 'create')
-      return await window.showSaveFilePicker({ id: 'coffre', suggestedName: FILE_NAME })
+    if (mode !== 'open')
+      return await window.showSaveFilePicker({ id: 'coffre', suggestedName: FILE_NAMES[mode] })
     const [handle] = await window.showOpenFilePicker({ id: 'coffre' })
     return handle ?? null
   } catch (error) {

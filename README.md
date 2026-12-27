@@ -1,7 +1,16 @@
 # Notes
 
-Des notes chiffrées de bout en bout, dans une app installable qui marche hors ligne. Chacun choisit
-où ranger la copie chiffrée : un fichier sur un disque du réseau, ou un serveur.
+Des notes dans une app installable qui marche hors ligne, et que chacun range où il veut. L'app le
+demande au premier lancement, puis garde une couleur à l'écran pour rappeler où elles sont :
+
+| Choix                   | Couleur | Où sont les notes                                              |
+| ----------------------- | ------- | -------------------------------------------------------------- |
+| Sur cet appareil        | violet  | Ici seulement, chiffrées                                       |
+| Dans un fichier chiffré | ambre   | Ici, et dans un fichier sur un disque du réseau ou une clé     |
+| Sur un serveur          | vert    | Ici, et chiffrées sur son propre serveur                       |
+| Sans chiffrement        | rouge   | Lisibles par qui y a accès, ici, dans un fichier ou un serveur |
+
+On peut changer d'avis dans les réglages, chiffrement compris.
 
 ## Démarrer
 
@@ -33,8 +42,8 @@ docker compose up -d --build
 
 ## La synchro par fichier
 
-Dans Réglages, « Créer le fichier » sur le premier appareil, puis « J'ai déjà un coffre » à l'accueil
-des suivants, en choisissant le même fichier. L'app relit le fichier à l'ouverture, au retour au
+Dans Réglages, « Créer le fichier » sur le premier appareil, puis « Dans un fichier chiffré » à
+l'accueil des suivants, en ouvrant le même fichier. L'app relit le fichier à l'ouverture, au retour au
 premier plan et chaque minute, et y écrit quelques secondes après une modification.
 
 Un navigateur ne parle pas aux partages réseau (SMB, NFS). C'est le système qui les présente comme
@@ -57,7 +66,7 @@ Installer l'app évite que le navigateur redemande l'accès au fichier à chaque
 src/
   crypto/    phrase secrète, clé maîtresse, clé de secours
   model/     notes, carnets, images, et leur fusion
-  storage/   IndexedDB, où tout est chiffré
+  storage/   IndexedDB, chiffré sauf choix contraire
   sync/      moteur, format du coffre, et un « provider » par moyen de synchro
   stores/    état de l'app (Pinia) : coffre ouvert, synchro, préférences
   editor/    TipTap, images, import et export Markdown
@@ -66,7 +75,9 @@ src/
 - **Chiffrement.** Une clé maîtresse aléatoire chiffre tout en AES-256-GCM. La phrase secrète (via
   Argon2id, 64 Mio) et la clé de secours chiffrent chacune cette clé maîtresse. Changer de phrase ne
   change pas la clé maîtresse : une ancienne copie du coffre s'ouvre encore avec l'ancienne phrase.
-- **Ce qui reste visible.** Dans le fichier : l'identifiant du coffre, les réglages d'Argon2id, la
+- **Sans chiffrement.** Même code, avec la valeur `NO_ENCRYPTION` à la place de la clé. Chiffrer
+  après coup crée un nouveau coffre : une ancienne copie lisible le reste, à supprimer à la main.
+- **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre, les réglages d'Argon2id, la
   taille. Sur l'appareil, en plus : le nombre d'éléments et leurs tailles.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
   même note sans se voir, la plus récente garde sa place et l'autre devient une « copie en conflit ».

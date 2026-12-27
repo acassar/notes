@@ -4,12 +4,17 @@ import type { JSONContent } from '@tiptap/core'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import {
   changePassphrase as rewrap,
+  createPlainHeader,
   createVault,
+  isPlain,
+  NO_ENCRYPTION,
   open,
   recoverVault,
   seal,
   unlockVault,
+  type EncryptedHeader,
   type VaultHeader,
+  type VaultKey,
 } from '@/crypto/vault'
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
 import { mergeItems } from '@/model/merge'
@@ -40,12 +45,13 @@ export const useVaultStore = defineStore('vault', () => {
   const status = ref<Status>('loading')
   const storageFailed = ref(false)
   const header = ref<VaultHeader>()
+  const encrypted = computed(() => !header.value || !isPlain(header.value))
   const remembered = ref(false)
   const items = shallowReactive(new Map<string, Item>())
   /** Augmente à chaque modification locale : la synchro s'y accroche. */
   const revision = ref(0)
 
-  let key: CryptoKey | undefined
+  let key: VaultKey | undefined
   let deviceId = ''
   const beforeRead = new Set<() => void>()
   const beforeLock = new Set<() => Promise<void> | void>()
@@ -72,7 +78,7 @@ export const useVaultStore = defineStore('vault', () => {
   // Une seule file : deux écritures du même élément ne peuvent pas se doubler.
   let queue: Promise<void> = Promise.resolve()
 
-  function enqueue(work: (key: CryptoKey) => Promise<void>) {
+  function enqueue(work: (key: VaultKey) => Promise<void>) {
     const withKey = key!
     queue = queue
       .then(() => work(withKey))
@@ -85,7 +91,7 @@ export const useVaultStore = defineStore('vault', () => {
       )
   }
 
-  const sealJson = (withKey: CryptoKey, value: unknown, context: string) =>
+  const sealJson = (withKey: VaultKey, value: unknown, context: string) =>
     seal(withKey, utf8(JSON.stringify(value)), context)
 
   const saveItems = (changed: Item[]) =>
@@ -296,7 +302,7 @@ export const useVaultStore = defineStore('vault', () => {
 
   // --- Ouverture et fermeture ----------------------------------------------------------------
 
-  async function start(openedKey: CryptoKey) {
+  async function start(openedKey: VaultKey) {
     key = openedKey
     deviceId = (await getMeta('deviceId')) ?? ''
     if (!deviceId) {
@@ -350,6 +356,7 @@ export const useVaultStore = defineStore('vault', () => {
       status.value = 'none'
       return
     }
+    if (isPlain(header.value)) return start(NO_ENCRYPTION)
     const rememberedKey = await getMeta('rememberedKey')
     remembered.value = !!rememberedKey
     if (rememberedKey) await start(rememberedKey)
@@ -366,36 +373,91 @@ export const useVaultStore = defineStore('vault', () => {
     return { recoveryKey: created.recoveryKey, finish }
   }
 
-  async function join(openedKey: CryptoKey, joined: VaultContent) {
+  /** Sans phrase ni clé de secours : les notes sont lisibles par qui ouvre l'appareil. */
+  async function createPlain() {
+    await saveHeader(createPlainHeader())
+    await start(NO_ENCRYPTION)
+  }
+
+  /**
+   * Chiffre des notes qui ne l'étaient pas, ou l'inverse. C'est un nouveau coffre, avec un nouvel
+   * identifiant : un ancien fichier resté lisible ne peut donc pas se remélanger au coffre chiffré.
+   */
+  async function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey) {
+    flushEditors()
+    await queue
+    const previousKey = key!
+    const db = await database()
+    const rows = await Promise.all(
+      [...items.values()].map(async (item) => ({
+        id: item.id,
+        sealed: await sealJson(nextKey, item, item.id),
+      })),
+    )
+    const past = await Promise.all(
+      (await db.getAll('history')).map(async (row) => {
+        const context = `${row.noteId}/versions`
+        return {
+          ...row,
+          sealed: await seal(nextKey, await open(previousKey, row.sealed, context), context),
+        }
+      }),
+    )
+    // Tout ou rien : une coupure ne laisse jamais un mélange des deux.
+    const tx = db.transaction(['meta', 'items', 'history'], 'readwrite')
+    await Promise.all([
+      tx.objectStore('meta').put(nextHeader, 'header'),
+      tx.objectStore('meta').delete('rememberedKey'),
+      ...rows.map((row) => tx.objectStore('items').put(row)),
+      ...past.map((row) => tx.objectStore('history').put(row)),
+      tx.done,
+    ])
+    key = nextKey
+    header.value = nextHeader
+    remembered.value = false
+  }
+
+  async function encrypt(passphrase: string) {
+    const created = await createVault(passphrase)
+    return {
+      recoveryKey: created.recoveryKey,
+      finish: () => replaceWith(created.header, created.key),
+    }
+  }
+
+  const removeEncryption = () => replaceWith(createPlainHeader(), NO_ENCRYPTION)
+
+  async function join(openedKey: VaultKey, joined: VaultContent) {
     await saveHeader(joined.header)
     await start(openedKey)
     applyRemote(joined.items)
   }
 
   async function setRemembered(value: boolean) {
-    if (value) await setMeta('rememberedKey', key!)
+    if (value && key !== NO_ENCRYPTION) await setMeta('rememberedKey', key!)
     else await deleteMeta('rememberedKey')
     remembered.value = value
   }
 
   async function unlock(passphrase: string, remember: boolean) {
-    await start(await unlockVault(header.value!, passphrase))
+    await start(await unlockVault(header.value as EncryptedHeader, passphrase))
     if (remember) await setRemembered(true)
   }
 
   async function recover(recoveryKey: string, next: string) {
-    const recovered = await recoverVault(header.value!, recoveryKey, next)
+    const recovered = await recoverVault(header.value as EncryptedHeader, recoveryKey, next)
     await saveHeader(recovered.header)
     await start(recovered.key)
     revision.value++
   }
 
   async function changePassphrase(current: string, next: string) {
-    await saveHeader(await rewrap(header.value!, current, next))
+    await saveHeader(await rewrap(header.value as EncryptedHeader, current, next))
     revision.value++
   }
 
   async function lock() {
+    if (!encrypted.value) return
     await setRemembered(false)
     await close()
     status.value = 'locked'
@@ -413,6 +475,7 @@ export const useVaultStore = defineStore('vault', () => {
     status,
     storageFailed,
     header,
+    encrypted,
     remembered,
     revision,
     notes,
@@ -441,6 +504,9 @@ export const useVaultStore = defineStore('vault', () => {
     init,
     useHere,
     create,
+    createPlain,
+    encrypt,
+    removeEncryption,
     join,
     unlock,
     recover,

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from 'vue'
 import { ArrowLeft } from '@lucide/vue'
+import PlaceBadge from '@/components/PlaceBadge.vue'
+import RecoveryKey from '@/components/RecoveryKey.vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
 import ServerForm from '@/components/ServerForm.vue'
 import { askText, confirmAction } from '@/composables/useDialogs'
 import { showToast } from '@/composables/useToast'
-import { unlockVault, WrongSecretError } from '@/crypto/vault'
+import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/vault'
 import { markdownToNote, notesToZip } from '@/editor/markdown'
 import { usePreferencesStore } from '@/stores/preferences'
 import { explainSyncError, useSyncStore } from '@/stores/sync'
@@ -47,7 +49,7 @@ const state = computed(() => {
 
 const connectFile = (mode: 'create' | 'open') =>
   attempt(async () => {
-    const handle = await pickFile(mode)
+    const handle = await pickFile(mode === 'create' && !vault.encrypted ? 'create-plain' : mode)
     if (!handle) return
     if (await sync.connectFile(handle)) showToast('Synchro branchée.')
     else problem.value = sync.message || "L'accès au fichier a été refusé."
@@ -102,7 +104,8 @@ function importVault(event: Event) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const header = readHeader(bytes)
     let { key } = vault.local()
-    if (header.vaultId !== vault.header!.vaultId) {
+    if (isPlain(header)) key = NO_ENCRYPTION
+    else if (header.vaultId !== vault.header!.vaultId || !vault.encrypted) {
       const passphrase = await askText({
         title: 'Un autre coffre',
         message: 'Ses notes seront ajoutées aux tiennes.',
@@ -151,6 +154,43 @@ async function changePassphrase(next: string) {
   }
 }
 
+// --- Chiffrer, ou ne plus chiffrer ----------------------------------------------------------------
+
+const newRecoveryKey = ref('')
+let finishEncryption: () => Promise<void>
+
+/** Le coffre change d'identité : l'ancienne copie n'est plus la sienne, on la débranche. */
+async function switchVault(convert: () => Promise<void>, done: string) {
+  const { place } = sync
+  await sync.disconnect()
+  await convert()
+  showToast(place ? `${done} Rebranche maintenant la synchro.` : done)
+}
+
+const prepareEncryption = (passphrase: string) =>
+  attempt(async () => {
+    const prepared = await vault.encrypt(passphrase)
+    finishEncryption = prepared.finish
+    newRecoveryKey.value = prepared.recoveryKey
+  })
+
+const encrypt = () =>
+  attempt(async () => {
+    await switchVault(finishEncryption, 'Notes chiffrées.')
+    newRecoveryKey.value = ''
+  })
+
+async function removeEncryption() {
+  const sure = await confirmAction({
+    title: 'Ne plus chiffrer tes notes ?',
+    message:
+      'Toute personne qui a accès à cet appareil pourra les lire. La synchro sera débranchée ; la copie chiffrée reste où elle est.',
+    action: 'Enlever le chiffrement',
+    danger: true,
+  })
+  if (sure) await attempt(() => switchVault(vault.removeEncryption, 'Chiffrement enlevé.'))
+}
+
 async function erase() {
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',
@@ -166,7 +206,10 @@ async function erase() {
 </script>
 
 <template>
-  <main>
+  <main v-if="newRecoveryKey" class="alone">
+    <RecoveryKey :recovery-key="newRecoveryKey" action="Chiffrer mes notes" :busy @done="encrypt" />
+  </main>
+  <main v-else>
     <header>
       <RouterLink to="/notes" class="icon-button" aria-label="Retour aux notes">
         <ArrowLeft :size="21" />
@@ -175,12 +218,13 @@ async function erase() {
     </header>
 
     <section>
-      <h2>Synchro</h2>
+      <h2>Où sont tes notes</h2>
+      <PlaceBadge />
       <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
 
       <template v-if="sync.kind && !busy">
         <p>
-          {{ sync.kind === 'file' ? 'Fichier chiffré' : 'Serveur' }} :
+          {{ sync.kind === 'file' ? 'Fichier' : 'Serveur' }} :
           <strong>{{ sync.place }}</strong>
         </p>
         <p :class="{ problem: sync.status === 'error' || sync.status === 'damaged' }" role="status">
@@ -210,9 +254,12 @@ async function erase() {
       </template>
 
       <template v-else>
-        <p>Tes notes sont seulement sur cet appareil. Choisis où ranger leur copie chiffrée.</p>
+        <p>
+          Elles sont seulement ici. Pour les retrouver sur tes autres appareils, choisis où en
+          ranger une copie{{ vault.encrypted ? ' chiffrée' : ', lisible par qui y a accès' }}.
+        </p>
         <div class="choice">
-          <h3>Un fichier chiffré</h3>
+          <h3>{{ vault.encrypted ? 'Un fichier chiffré' : 'Un fichier lisible' }}</h3>
           <template v-if="canPickFiles()">
             <p class="hint">
               Sur un disque de ton réseau ou ailleurs. Crée-le sur le premier appareil, choisis le
@@ -234,7 +281,7 @@ async function erase() {
         </div>
         <div class="choice">
           <h3>Un serveur</h3>
-          <p class="hint">Le tien, dès qu'il suivra le protocole décrit avec le code de l'app.</p>
+          <p class="hint">Le tien, installé chez toi ou ailleurs.</p>
           <ServerForm v-if="choosingServer" action="Brancher" :busy @submit="connectServer" />
           <button v-else class="button" @click="choosingServer = true">Brancher un serveur</button>
         </div>
@@ -244,8 +291,10 @@ async function erase() {
     <section>
       <h2>Sauvegardes</h2>
       <p class="hint">
-        Le coffre est chiffré et contient tout. Le Markdown est lisible par n'importe qui : garde-le
-        en lieu sûr.
+        {{
+          vault.encrypted ? 'Le coffre est chiffré et contient tout.' : 'Le coffre contient tout.'
+        }}
+        Le Markdown se lit avec n'importe quelle app : garde-le en lieu sûr.
       </p>
       <div class="actions">
         <button class="button" @click="exportVault">Enregistrer le coffre</button>
@@ -287,40 +336,51 @@ async function erase() {
 
     <section>
       <h2>Sécurité</h2>
-      <label class="check">
-        <input
-          type="checkbox"
-          :checked="vault.remembered"
-          @change="vault.setRemembered(($event.target as HTMLInputElement).checked)"
-        />
-        <span>
-          Rester déverrouillé sur cet appareil
-          <span class="hint">Qui ouvre cet appareil pourra lire tes notes.</span>
-        </span>
-      </label>
-      <label v-if="!vault.remembered" class="field">
-        Verrouiller après
-        <select v-model.number="preferences.lockAfter">
-          <option :value="5">5 minutes sans activité</option>
-          <option :value="15">15 minutes sans activité</option>
-          <option :value="60">1 heure sans activité</option>
-          <option :value="0">Jamais tant que l'app est ouverte</option>
-        </select>
-      </label>
-      <details>
-        <summary>Changer la phrase secrète</summary>
-        <NewPassphrase action="Changer la phrase" :busy @submit="changePassphrase">
-          <label class="field">
-            Phrase actuelle
-            <input
-              v-model="currentPassphrase"
-              type="password"
-              autocomplete="current-password"
-              required
-            />
-          </label>
-        </NewPassphrase>
-        <p v-if="passphraseProblem" class="problem" role="alert">{{ passphraseProblem }}</p>
+      <template v-if="vault.encrypted">
+        <label class="check">
+          <input
+            type="checkbox"
+            :checked="vault.remembered"
+            @change="vault.setRemembered(($event.target as HTMLInputElement).checked)"
+          />
+          <span>
+            Rester déverrouillé sur cet appareil
+            <span class="hint">Qui ouvre cet appareil pourra lire tes notes.</span>
+          </span>
+        </label>
+        <label v-if="!vault.remembered" class="field">
+          Verrouiller après
+          <select v-model.number="preferences.lockAfter">
+            <option :value="5">5 minutes sans activité</option>
+            <option :value="15">15 minutes sans activité</option>
+            <option :value="60">1 heure sans activité</option>
+            <option :value="0">Jamais tant que l'app est ouverte</option>
+          </select>
+        </label>
+        <details>
+          <summary>Changer la phrase secrète</summary>
+          <NewPassphrase action="Changer la phrase" :busy @submit="changePassphrase">
+            <label class="field">
+              Phrase actuelle
+              <input
+                v-model="currentPassphrase"
+                type="password"
+                autocomplete="current-password"
+                required
+              />
+            </label>
+          </NewPassphrase>
+          <p v-if="passphraseProblem" class="problem" role="alert">{{ passphraseProblem }}</p>
+        </details>
+        <button class="button" :disabled="busy" @click="removeEncryption">Ne plus chiffrer</button>
+      </template>
+      <details v-else>
+        <summary>Chiffrer mes notes</summary>
+        <p class="hint">
+          Une ancienne copie lisible, dans un fichier ou sur un serveur, le restera : pense à la
+          supprimer.
+        </p>
+        <NewPassphrase action="Continuer" :busy @submit="prepareEncryption" />
       </details>
       <button class="button danger" @click="erase">Effacer les notes de cet appareil</button>
     </section>
@@ -332,6 +392,10 @@ main {
   max-width: 640px;
   margin: 0 auto;
   padding: 8px 20px 64px;
+}
+.alone {
+  max-width: 460px;
+  padding-top: 48px;
 }
 header {
   display: flex;

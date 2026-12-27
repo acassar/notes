@@ -1,5 +1,4 @@
-import type { VaultHeader } from '@/crypto/vault'
-import { DamagedDataError } from '@/crypto/vault'
+import { DamagedDataError, type VaultHeader, type VaultKey } from '@/crypto/vault'
 import type { Item } from '@/model/items'
 import { mergeItems } from '@/model/merge'
 import { RemoteChangedError, type RemoteVersion, type SyncProvider } from './provider'
@@ -7,7 +6,7 @@ import { decodeVault, encodeVault, readHeader } from './vaultFile'
 
 /** Ce que le moteur a besoin de savoir du coffre ouvert sur cet appareil. */
 export interface LocalVault {
-  key: CryptoKey
+  key: VaultKey
   header(): VaultHeader
   /** L'état à l'instant, frappes en cours comprises. */
   items(): ReadonlyMap<string, Item>

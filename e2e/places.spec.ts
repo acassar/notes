@@ -1,0 +1,104 @@
+import { expect, test, type Page } from '@playwright/test'
+import {
+  choosePlace,
+  editorText,
+  fakeFilePicker,
+  finishCreation,
+  noteLink,
+  readFile,
+  unlock,
+  writeNote,
+} from './helpers'
+import { startServer } from './server'
+
+const placeOf = (page: Page) => page.locator('html').getAttribute('data-place')
+const badge = (page: Page) => page.locator('nav button.badge')
+const fileText = async (page: Page) => Buffer.from(await readFile(page)).toString('utf8')
+
+const storedText = (page: Page) =>
+  page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('notes')
+      request.onsuccess = () => resolve(request.result)
+    })
+    let all = ''
+    for (const name of ['items', 'history']) {
+      const rows = await new Promise<{ sealed: Uint8Array<ArrayBuffer> }[]>((resolve) => {
+        const request = db.transaction(name).objectStore(name).getAll()
+        request.onsuccess = () => resolve(request.result)
+      })
+      for (const row of rows) all += new TextDecoder().decode(row.sealed)
+    }
+    db.close()
+    return all
+  })
+
+test('commencer directement dans un fichier chiffré', async ({ page }) => {
+  await fakeFilePicker(page)
+  await page.goto('/')
+  await choosePlace(page, 'Dans un fichier chiffré')
+  await page.getByRole('button', { name: 'Créer un nouveau fichier' }).click()
+  await finishCreation(page)
+  await expect(badge(page)).toContainText('Dans un fichier chiffré')
+  await expect(badge(page)).toContainText('Synchronisé')
+  expect(await placeOf(page)).toBe('file')
+  expect(await fileText(page)).toContain('notes-coffre')
+})
+
+test('commencer directement sur un serveur encore vide', async ({ page }) => {
+  const server = await startServer('jeton')
+  await page.goto('/')
+  await choosePlace(page, 'Sur un serveur')
+  await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+  await page.getByLabel("Jeton d'accès").fill('jeton')
+  await page.getByRole('button', { name: 'Continuer' }).click()
+  await finishCreation(page)
+  await expect(badge(page)).toContainText('Sur un serveur')
+  await expect(badge(page)).toContainText('Synchronisé')
+  expect(await placeOf(page)).toBe('server')
+  expect(server.content()).not.toBeNull()
+  await server.stop()
+})
+
+test('sans chiffrement : lisible, signalé, puis chiffré sans rien perdre', async ({ page }) => {
+  await fakeFilePicker(page)
+  await page.goto('/')
+  await choosePlace(page, 'Sans chiffrement')
+  await expect(page.getByRole('note')).toContainText('pourra les lire')
+  await page.getByRole('button', { name: 'Écrire dans un fichier lisible' }).click()
+  await expect(badge(page)).toContainText('Non chiffré, dans un fichier')
+  expect(await placeOf(page)).toBe('plain')
+  await expect(page.getByRole('button', { name: 'Verrouiller' })).toBeHidden()
+
+  await writeNote(page, 'Recette', 'motvisible')
+  await expect(noteLink(page, 'Recette')).toContainText('motvisible')
+  await badge(page).click()
+  await expect.poll(() => fileText(page)).toContain('motvisible')
+  await page.goto('/')
+  await expect(noteLink(page, 'Recette')).toBeVisible()
+  expect(await storedText(page)).toContain('motvisible')
+
+  await page.getByRole('link', { name: 'Réglages' }).click()
+  await page.getByText('Chiffrer mes notes').click()
+  await page.getByLabel('Phrase secrète').fill('une phrase bien longue')
+  await page.getByLabel('La même, encore une fois').fill('une phrase bien longue')
+  await page.getByRole('button', { name: 'Continuer' }).click()
+  await page.getByLabel("Je l'ai rangée en lieu sûr").check()
+  await page.getByRole('button', { name: 'Chiffrer mes notes' }).click()
+  await expect(page.getByText('Rebranche maintenant la synchro.')).toBeVisible()
+  expect(await placeOf(page)).toBe('device')
+  expect(await storedText(page)).not.toContain('motvisible')
+
+  await page.goto('/')
+  await unlock(page, 'une phrase bien longue')
+  await noteLink(page, 'Recette').click()
+  await expect(editorText(page)).toContainText('motvisible')
+
+  // Et dans l'autre sens, après confirmation.
+  await page.getByRole('link', { name: 'Réglages' }).click()
+  await page.getByRole('button', { name: 'Ne plus chiffrer' }).click()
+  await page.getByRole('button', { name: 'Enlever le chiffrement' }).click()
+  await expect(badge(page).or(page.locator('main button.badge'))).toContainText('Non chiffré')
+  await page.goto('/')
+  await expect(noteLink(page, 'Recette')).toBeVisible()
+})

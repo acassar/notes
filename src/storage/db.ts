@@ -15,7 +15,7 @@ interface Meta {
   rememberedKey: CryptoKey
 }
 
-/** Tout ce qui vient des notes est chiffré avant d'arriver ici. */
+/** Tout ce qui vient des notes est chiffré avant d'arriver ici, sauf si on a choisi le contraire. */
 interface Schema extends DBSchema {
   meta: { key: string; value: unknown }
   items: { key: string; value: { id: string; sealed: Bytes } }
