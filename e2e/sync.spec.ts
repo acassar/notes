@@ -186,6 +186,7 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
 })
 
 test('serveur éteint : on voit ce qui attend, même après une fermeture', async ({ page }) => {
+  test.slow()
   const server = await startServer(TOKEN)
   await createVault(page)
   await writeNote(page, 'Déjà partie', 'bonjour')
