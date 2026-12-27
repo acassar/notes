@@ -47,6 +47,14 @@ describe('délai du serveur', () => {
     expect(await received).toMatchObject({ status: 'data', bytes: new Uint8Array([1, 2]) })
   })
 
+  it('s’arrête aussitôt quand on l’annule', async () => {
+    answerAfter(10 * 60_000, () => new Response())
+    const stopped = new ServerProvider({ url: 'https://notes.exemple.fr/api/coffre', token: 'x' })
+    const failure = stopped.write(new Uint8Array(100 * MEGABYTE), null).catch((e: unknown) => e)
+    stopped.cancel()
+    expect(await failure).toBeInstanceOf(UnreachableError)
+  })
+
   it('abandonne un serveur muet au bout d’une minute', async () => {
     answerAfter(10 * 60_000, () => new Response())
     const failure = provider.read().catch((error: unknown) => error)

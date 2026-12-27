@@ -18,7 +18,15 @@ const timeFor = (size: number) => 60_000 + size / 125
 
 /** Le protocole attendu est décrit dans docs/protocole-serveur.md. */
 export class ServerProvider implements SyncProvider {
+  private cancelled = false
+  private controller: AbortController | null = null
+
   constructor(private readonly settings: ServerSettings) {}
+
+  cancel() {
+    this.cancelled = true
+    this.controller?.abort()
+  }
 
   private async request(init: {
     method: string
@@ -26,6 +34,8 @@ export class ServerProvider implements SyncProvider {
     body?: Bytes
   }): Promise<{ response: Response; bytes: Bytes }> {
     const controller = new AbortController()
+    this.controller = controller
+    if (this.cancelled) controller.abort()
     const stopAfter = (delay: number) => setTimeout(() => controller.abort(), delay)
     let timer = stopAfter(timeFor(init.body?.length ?? 0))
     let response: Response

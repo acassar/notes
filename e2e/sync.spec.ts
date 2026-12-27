@@ -143,6 +143,46 @@ test('serveur : même coffre sur deux appareils, et un jeton faux est refusé', 
   await server.stop()
 })
 
+test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', async ({ page }) => {
+  const server = await startServer(TOKEN)
+  await createVault(page)
+  await writeNote(page, 'Secrète', 'début')
+  await settings(page)
+  await page.getByRole('button', { name: 'Brancher un serveur' }).click()
+  await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+  await page.getByLabel("Jeton d'accès").fill(TOKEN)
+  await page.getByRole('button', { name: 'Brancher', exact: true }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const before = await server.content()
+
+  let blocked = 0
+  await page.route(server.url, () => void blocked++)
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await noteLink(page, 'Secrète').click()
+  await editorText(page).click()
+  await page.keyboard.type('AJOUT ')
+  await page.locator('button.badge').click()
+  await expect.poll(() => blocked).toBe(1)
+  // La synchro qui suit une frappe se met en file : elle ne doit pas partir pendant la fermeture.
+  await editorText(page).click()
+  await page.keyboard.type('SUITE ')
+  await page.waitForTimeout(5500)
+  await page.getByRole('button', { name: 'Verrouiller' }).click()
+  await expect(page.getByLabel('Phrase secrète')).toBeVisible({ timeout: 5000 })
+  await expect(editorText(page)).toHaveCount(0)
+  expect(blocked).toBe(1)
+  expect(await server.content()).toEqual(before)
+
+  await page.unroute(server.url)
+  await unlock(page)
+  await expect(page.locator('button.badge.ok')).toBeVisible()
+  await noteLink(page, 'Secrète').click()
+  await expect(editorText(page)).toContainText('AJOUT')
+  await expect(editorText(page)).toContainText('SUITE')
+  expect(await server.content()).not.toEqual(before)
+  await server.stop()
+})
+
 test('sauvegarde : le coffre exporté se réimporte dans un autre', async ({ page, browser }) => {
   await createVault(page)
   await writeNote(page, 'Archivée', 'à garder')
