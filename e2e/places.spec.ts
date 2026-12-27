@@ -104,7 +104,8 @@ test('sans chiffrement : lisible, signalé, puis chiffré sans rien perdre', asy
   await page.getByRole('button', { name: 'Enlever le chiffrement' }).click()
   await expect(badge(page).or(page.locator('main button.badge'))).toContainText('Non chiffré')
   // Le badge change avant le fichier : recharger entre les deux couperait son remplacement.
-  await expect.poll(() => fileText(page)).toContain('motvisible')
+  await expect(page.getByText('Chiffrement enlevé.')).toBeVisible()
+  expect(await fileText(page)).toContain('motvisible')
   await page.goto('/')
   await expect(noteLink(page, 'Recette')).toBeVisible()
 })
