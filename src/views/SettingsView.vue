@@ -49,9 +49,8 @@ const state = computed(() => {
   if (sync.status === 'ok' && sync.lastSync)
     return `Tout est à jour. Dernière synchro : ${fullDate(sync.lastSync)}.`
   const parts = [sync.message]
-  if (sync.unsentNotes)
-    parts.push(`${plural(sync.unsentNotes, 'note')} à envoyer. En attendant, tout est gardé ici.`)
-  else if (sync.status === 'waiting') parts.push('Aucune note à envoyer.')
+  if (sync.hasUnsent) parts.push(`Il reste ${sync.unsentText}. En attendant, tout est gardé ici.`)
+  else if (sync.status === 'waiting') parts.push('Rien à envoyer.')
   parts.push(
     sync.lastSync
       ? `Dernière synchro : ${fullDate(sync.lastSync)}.`
@@ -276,8 +275,8 @@ async function removeEncryption() {
 
 async function erase() {
   const unsent =
-    sync.unsentNotes && !sync.pending
-      ? `Attention, ${plural(sync.unsentNotes, 'note')} à envoyer : ce qui n'est pas encore synchronisé sera perdu. `
+    sync.hasUnsent && !sync.pending
+      ? `Attention, il reste ${sync.unsentText} : ce qui n'est pas encore synchronisé sera perdu. `
       : ''
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',

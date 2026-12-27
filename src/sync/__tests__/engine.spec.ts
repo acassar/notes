@@ -70,7 +70,11 @@ class Device implements LocalVault {
   header = () => this.own
   items = () => this.map
   revision = () => this.count
-  applyRemote = (items: Item[]) => items.forEach((item) => this.map.set(item.id, item))
+  missing: string[] = []
+  applyRemote = (items: Item[], missing: Item[]) => {
+    items.forEach((item) => this.map.set(item.id, item))
+    this.missing = missing.map((item) => item.id)
+  }
   previous?: { vaultId: string; key: VaultKey }
   previousKey = (id: string) => (this.previous?.vaultId === id ? this.previous.key : undefined)
   forgetPrevious = () => void (this.previous = undefined)
@@ -89,7 +93,7 @@ class Device implements LocalVault {
     this.count++
   }
   sent = new Set<string>()
-  markSent = (items: Item[]) =>
+  markSent = (_header: VaultHeader, items: Item[]) =>
     items.forEach((item) => this.map.get(item.id) === item && this.sent.add(item.id))
   names = () => [...this.map.keys()].sort()
 }
@@ -167,6 +171,18 @@ describe('synchro', () => {
     twin.add('un')
     await twin.engine.sync()
     expect([...twin.sent]).toEqual(['un'])
+  })
+
+  it("signale ce qu'une fusion a créé ici et que l'autre copie n'a pas", async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    b.add('commun')
+    b.add('de b')
+    await b.engine.sync()
+    a.add('commun')
+    await a.engine.sync()
+    expect(a.missing).toEqual(['commun'])
   })
 
   it('transmet un changement de phrase secrète', async () => {

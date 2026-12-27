@@ -212,10 +212,10 @@ test('serveur éteint : on voit ce qui attend, même après une fermeture', asyn
   await showsLate()
   await settings(page)
   await expect(
-    page.getByText(/^Serveur injoignable\. 1 note à envoyer\..*Dernière synchro/),
+    page.getByText(/^Serveur injoignable\. Il reste 1 note à envoyer\..*Dernière synchro/),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Effacer les notes de cet appareil' }).click()
-  await expect(page.getByText('Attention, 1 note à envoyer')).toBeVisible()
+  await expect(page.getByText('Attention, il reste 1 note à envoyer')).toBeVisible()
   await page.getByRole('button', { name: 'Annuler' }).click()
 
   await page.unroute(server.url)
@@ -224,12 +224,38 @@ test('serveur éteint : on voit ce qui attend, même après une fermeture', asyn
   await page.getByRole('link', { name: 'Retour aux notes' }).click()
   await expect(stuck).toHaveCount(0)
 
+  // Un carnet n'est pas une note, mais il manque aussi là-bas.
+  await page.route(server.url, (route) => route.abort())
+  await page.getByRole('button', { name: 'Nouveau carnet' }).click()
+  await page.getByLabel('Nom').fill('Cuisine')
+  await page.getByRole('button', { name: 'Créer', exact: true }).click()
+  await expect(badge).toContainText('des changements à envoyer', { timeout: 10_000 })
+  await page.unroute(server.url)
+  await badge.click()
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
+
   // La marque effacée l'est aussi sur l'appareil.
   await page.route(server.url, (route) => route.abort())
   await page.goto('/')
   await unlock(page)
   await expect(badge).toContainText('En attente du serveur')
   await expect(badge).not.toContainText('à envoyer')
+
+  await settings(page)
+  await page.getByText('Changer la phrase secrète').click()
+  await page.getByLabel('Phrase actuelle').fill(PASSPHRASE)
+  await page.getByLabel('Phrase secrète').fill('une autre phrase bien longue')
+  await page.getByLabel('La même, encore une fois').fill('une autre phrase bien longue')
+  await page.getByRole('button', { name: 'Changer la phrase', exact: true }).click()
+  await expect(page.getByText('Il reste des changements à envoyer')).toBeVisible()
+
+  // Débrancher pendant qu'une synchro traîne : elle ne doit pas se rebrancher en finissant.
+  await page.unroute(server.url)
+  await page.route(server.url, () => {})
+  await page.getByRole('button', { name: 'Synchroniser maintenant' }).click()
+  await page.getByRole('button', { name: 'Débrancher' }).click()
+  await expect(page.getByRole('button', { name: 'Brancher un serveur' })).toBeVisible()
+  await expect(page.locator('main button.badge')).toContainText('Pas de synchro')
   await server.stop()
 })
 

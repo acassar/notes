@@ -25,6 +25,8 @@ function explain(error: unknown): never {
 
 /** Un fichier choisi par la personne, n'importe où où le système sait écrire. */
 export class FileProvider implements SyncProvider {
+  onContact?: () => void
+
   constructor(private readonly handle: FileSystemFileHandle) {}
 
   private async file(): Promise<File> {
@@ -36,6 +38,7 @@ export class FileProvider implements SyncProvider {
   async read(known?: RemoteVersion): Promise<RemoteState> {
     try {
       const file = await this.file()
+      this.onContact?.()
       if (file.size === 0) return { status: 'empty' }
       const version = versionOf(file)
       if (version === known) return { status: 'unchanged' }

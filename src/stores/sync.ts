@@ -21,6 +21,7 @@ import {
 import { connectionLink, isShared, refusePlainOnShared } from '@/sync/homeServer'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
+import { plural } from '@/utils/format'
 import { useVaultStore, type TargetFor } from './vault'
 
 export type SyncStatus =
@@ -80,10 +81,19 @@ export const useSyncStore = defineStore('sync', () => {
   const message = ref('')
   const lastSync = ref<number | null>(null)
   /** Sans synchro réussie, rien ne dit que la copie distante contient quoi que ce soit. */
-  const isUnsent = (id: string) => lastSync.value === null || vault.unsent.has(id)
+  const isUnsent = (id: string) =>
+    lastSync.value === null || vault.replacementUnsent || vault.unsent.has(id)
   const unsentNotes = computed(() =>
     kind.value ? [...vault.notes, ...vault.trash].filter((note) => isUnsent(note.id)).length : 0,
   )
+  /** Des notes, mais aussi un carnet, une suppression ou une nouvelle phrase secrète. */
+  const hasUnsent = computed(
+    () => kind.value !== null && (lastSync.value === null || vault.hasUnsent),
+  )
+  const unsentText = computed(() => {
+    if (unsentNotes.value) return `${plural(unsentNotes.value, 'note')} à envoyer`
+    return hasUnsent.value ? 'des changements à envoyer' : ''
+  })
   /** Le dernier branchement a échoué parce qu'il aurait rendu lisible une copie chiffrée. */
   const refusedToExpose = ref(false)
   const kind = ref<StoredTarget['kind'] | null>(null)
@@ -105,30 +115,39 @@ export const useSyncStore = defineStore('sync', () => {
 
   function run(options: SyncOptions = {}): Promise<void> {
     if (!engine || closing) return Promise.resolve()
-    // Serveur éteint : les essais automatiques, qui peuvent durer une minute, laissent « En attente ».
-    if (status.value !== 'waiting' || options.full) status.value = 'syncing'
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
     if (running) return running.then(() => run(options))
     clearTimeout(timer)
+    // Serveur éteint : un essai automatique peut durer une minute, « En attente » reste affiché.
+    if (status.value !== 'waiting' || options.full) status.value = 'syncing'
+    const current = engine
     const slow = setTimeout(() => {
-      if (status.value !== 'syncing') return
+      if (engine !== current) return
       status.value = 'waiting'
       message.value = "Pas de réponse pour l'instant."
     }, SLOW)
-    const current = engine
+    // L'autre bout répond : un long transfert n'est pas une panne.
+    provider!.onContact = () => {
+      clearTimeout(slow)
+      if (engine === current) status.value = 'syncing'
+    }
     running = current
       .sync(options)
       .then(async () => {
+        // Débranché entre-temps : ce résultat ne concerne plus personne.
+        if (engine !== current) return
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
-        await setMeta('lastSync', lastSync.value)
+        // La synchro a réussi, même si sa date ne peut pas être gardée.
+        await setMeta('lastSync', lastSync.value).catch((error) => console.error(error))
         if (pending.value && engine === current) {
           pending.value = false
           await saveTarget()
         }
       })
       .catch((error) => {
+        if (engine !== current) return
         const explained = explainSyncError(error)
         status.value = explained.status
         message.value = explained.message
@@ -174,6 +193,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function forgetTarget() {
     await deleteMeta('target')
     await deleteMeta('lastSync')
+    await vault.forgetSent()
   }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
@@ -268,8 +288,10 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function disconnect() {
-    await running
+    provider?.cancel?.()
+    // D'abord : une synchro en file ne trouvera plus rien à lancer.
     detach()
+    await running
     await forgetTarget()
   }
 
@@ -341,6 +363,8 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync,
     isUnsent,
     unsentNotes,
+    hasUnsent,
+    unsentText,
     kind,
     place,
     shared,

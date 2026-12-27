@@ -18,6 +18,7 @@ const timeFor = (size: number) => 60_000 + size / 125
 
 /** Le protocole attendu est décrit dans docs/protocole-serveur.md. */
 export class ServerProvider implements SyncProvider {
+  onContact?: () => void
   private cancelled = false
   private controller: AbortController | null = null
 
@@ -49,6 +50,7 @@ export class ServerProvider implements SyncProvider {
         referrerPolicy: 'no-referrer',
         signal: controller.signal,
       })
+      this.onContact?.()
       // La taille à recevoir n'est connue que maintenant.
       clearTimeout(timer)
       timer = stopAfter(timeFor(Number(response.headers.get('Content-Length')) || 0))

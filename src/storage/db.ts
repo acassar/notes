@@ -17,12 +17,17 @@ export interface PreviousVault {
   key: VaultKey
 }
 
+/** De quoi savoir si le changement de phrase ou de chiffrement est parti. */
+export type SentHeader = Pick<VaultHeader, 'vaultId' | 'updatedAt'>
+
 interface Meta {
   header: VaultHeader
   deviceId: string
   target: StoredTarget
   /** Dernière synchro réussie avec `target`. */
   lastSync: number
+  /** L'en-tête du coffre arrivé dans la copie synchronisée. */
+  sentHeader: SentHeader
   /** Présente seulement si on a choisi de rester déverrouillé sur cet appareil. */
   rememberedKey: CryptoKey
   /**

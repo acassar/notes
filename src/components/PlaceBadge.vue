@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { CircleAlert } from '@lucide/vue'
 import { PLACES, usePlace } from '@/composables/usePlace'
 import { useSyncStore, type SyncStatus } from '@/stores/sync'
-import { plural, shortDate } from '@/utils/format'
+import { shortDate } from '@/utils/format'
 
 const sync = useSyncStore()
 const router = useRouter()
@@ -29,7 +29,7 @@ const detail = computed(() => {
 const late = computed(() => {
   if (['off', 'ok', 'syncing'].includes(sync.status)) return ''
   const parts = []
-  if (sync.unsentNotes) parts.push(`${plural(sync.unsentNotes, 'note')} à envoyer`)
+  if (sync.unsentText) parts.push(sync.unsentText)
   if (sync.lastSync) parts.push(`dernière synchro : ${shortDate(sync.lastSync)}`)
   return parts.join(', ')
 })
