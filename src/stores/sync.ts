@@ -90,7 +90,7 @@ export const useSyncStore = defineStore('sync', () => {
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
   /** Nouveau coffre dont le premier envoi n'est pas confirmé. */
-  let pending = false
+  const pending = ref(false)
   let running: Promise<void> | null = null
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
@@ -109,8 +109,8 @@ export const useSyncStore = defineStore('sync', () => {
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
-        if (pending && engine === current) {
-          pending = false
+        if (pending.value && engine === current) {
+          pending.value = false
           return saveTarget()
         }
       })
@@ -136,7 +136,7 @@ export const useSyncStore = defineStore('sync', () => {
     provider = null
     handle = null
     server = null
-    pending = false
+    pending.value = false
     kind.value = null
     place.value = ''
     status.value = 'off'
@@ -151,7 +151,7 @@ export const useSyncStore = defineStore('sync', () => {
       : {
           kind: 'server',
           sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
-          pending,
+          pending: pending.value,
         }
 
   const saveTarget = async () => setMeta('target', await currentTarget(vault.local().key))
@@ -187,7 +187,7 @@ export const useSyncStore = defineStore('sync', () => {
     refusePlainOnShared(settings, vault.encrypted)
     detach()
     server = settings
-    pending = true
+    pending.value = true
     kind.value = 'server'
     place.value = settings.url
     attach(new ServerProvider(settings), false)
@@ -273,8 +273,8 @@ export const useSyncStore = defineStore('sync', () => {
       ) as ServerSettings
       server = settings
       place.value = settings.url
-      pending = target.pending === true
-      attach(new ServerProvider(settings), !pending)
+      pending.value = target.pending === true
+      attach(new ServerProvider(settings), !pending.value)
     }
     await run({ full: true })
   }
@@ -319,6 +319,7 @@ export const useSyncStore = defineStore('sync', () => {
     kind,
     place,
     shared,
+    pending,
     link,
     run,
     connectFile,

@@ -1,8 +1,8 @@
 /** Le serveur de synchro décrit dans docs/protocole-serveur.md. Il range le coffre sans l'ouvrir. */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { GuestVaults } from './guests.ts'
-import { clientOf, Limits } from './limits.ts'
+import { NoRoomError, type GuestVaults } from './guests.ts'
+import { clientOf, GUEST_TIMEOUT, Limits } from './limits.ts'
 import { etagOf, type VaultStorage, type WriteResult } from './storage.ts'
 
 export const VAULT_PATH = '/api/coffre'
@@ -49,7 +49,7 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
   const authorized = (request: IncomingMessage) =>
     timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuthorization)
 
-  const limits = new Limits()
+  const limits = new Limits(guests?.vaults.maxBytes ?? maxBytes)
 
   const owner: Access = {
     maxBytes,
@@ -80,11 +80,11 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
         }
       },
       refuse: (expected, size = 1) => {
-        if (!vaults.has(id)) {
-          if (expected) return 412
-          if (!limits.mayCreate(client)) return 429
-        }
-        return vaults.hasRoom(id, size) ? null : 507
+        // Pour un coffre existant, la place se fait au moment d'écrire.
+        if (vaults.has(id)) return null
+        if (expected) return 412
+        if (!limits.mayCreate(client)) return 429
+        return vaults.hasRoomForNew(size) ? null : 507
       },
     }
   }
@@ -122,7 +122,11 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
     const client = clientOf(request)
     if (!limits.enter(client)) return answer(429)
     // Jusqu'au dernier octet reçu : le coffre reste en mémoire tant que l'appareil le télécharge.
-    response.once('close', () => limits.leave(client))
+    const timeout = setTimeout(() => request.destroy(), GUEST_TIMEOUT)
+    response.once('close', () => {
+      clearTimeout(timeout)
+      limits.leave(client)
+    })
     const access = guest(request)
     return access ? serve(access, request, response) : answer(401)
   }
@@ -173,6 +177,7 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
     handle(request, response).catch((error: unknown) => {
       // L'appareil est parti au milieu de l'envoi : rien n'a été écrit, et personne n'écoute plus.
       if (response.destroyed || request.errored) return
+      if (error instanceof NoRoomError) return response.writeHead(507).end()
       console.error(error)
       if (response.headersSent) response.destroy()
       else response.writeHead(500).end()

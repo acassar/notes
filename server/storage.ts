@@ -39,8 +39,9 @@ export class VaultStorage {
   private readonly folder: string
   private readonly current: string
   private readonly history: string
-  /** Modifiable : un historique plus court quand la place manque. */
-  kept: typeof KEPT
+  private readonly kept: typeof KEPT
+  /** Place que l'historique peut prendre ; la dernière copie reste toujours. */
+  historyBytes = Infinity
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(folder: string, kept = KEPT) {
@@ -103,6 +104,24 @@ export class VaultStorage {
     const name = versionName(latest ? rankOf(latest) + 1 : 1, new Date())
     await this.writeMakingRoom(join(this.history, name), bytes)
     for (const old of outdated(await this.versions(), this.kept)) await rm(join(this.history, old))
+    await this.dropOldest(this.historyBytes)
+  }
+
+  /** Raccourcit l'historique, entre deux écritures, pour laisser la place à d'autres coffres. */
+  shorten(maxBytes: number) {
+    const result = this.queue.then(() => this.dropOldest(maxBytes))
+    this.queue = result.catch(() => {})
+    return result
+  }
+
+  private async dropOldest(maxBytes: number) {
+    if (maxBytes === Infinity) return
+    let size = 0
+    for (const [age, name] of (await this.versions()).toReversed().entries()) {
+      const path = join(this.history, name)
+      size += (await stat(path)).size
+      if (age > 0 && size > maxBytes) await rm(path)
+    }
   }
 
   /**

@@ -11,7 +11,7 @@ import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/
 import { explainSyncError, useSyncStore } from '@/stores/sync'
 import { useVaultStore } from '@/stores/vault'
 import { askPermission, canPickFiles, pickFile } from '@/sync/fileProvider'
-import { connectionLink, refusePlainOnShared } from '@/sync/homeServer'
+import { connectionLink, isShared } from '@/sync/homeServer'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, readHeader } from '@/sync/vaultFile'
 
@@ -25,6 +25,7 @@ type Step =
   | 'open'
   | 'open-plain'
   | 'new-on-server'
+  | 'unknown-link'
 
 const vault = useVaultStore()
 const sync = useSyncStore()
@@ -171,7 +172,8 @@ const reachServer = (server: ServerSettings) =>
     linkToNote.value = ''
     const remote = await new ServerProvider(server).read()
     if (remote.status === 'data') use(remote.bytes)
-    else go('new-on-server')
+    // Un coffre partagé se crée avec un jeton tiré au hasard, jamais avec un lien mal recopié.
+    else go(isShared(server.url) ? 'unknown-link' : 'new-on-server')
     target = { server }
   })
 
@@ -187,7 +189,6 @@ const createOnHome = (server: ServerSettings) =>
 const createOnServer = () =>
   plain.value
     ? attempt(async () => {
-        refusePlainOnShared(target.server!, false)
         await vault.createPlain()
         await connectTarget(false)
       })
@@ -303,6 +304,15 @@ async function openFound() {
           Commencer ici
         </button>
         <button class="button" :disabled="busy" @click="go('server')">Corriger l'adresse</button>
+      </template>
+
+      <template v-else-if="step === 'unknown-link'">
+        <h1>Aucun coffre à ce lien</h1>
+        <p>
+          Vérifie que tu l'as copié en entier. Tu peux le retrouver dans les réglages d'un appareil
+          déjà connecté.
+        </p>
+        <button class="button primary" @click="go('server')">Corriger le lien</button>
       </template>
 
       <template v-else-if="step === 'open-plain'">

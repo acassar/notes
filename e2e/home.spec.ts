@@ -70,8 +70,8 @@ test('sans chiffrement, le serveur partagé n’est ni proposé ni accepté', as
   await expect(page.getByRole('button', { name: 'Créer mon coffre ici' })).toBeHidden()
   await page.getByLabel("Jeton d'accès").focus()
   await page.getByRole('button', { name: 'Continuer' }).click()
-  await page.getByRole('button', { name: 'Commencer ici' }).click()
-  await expect(page.getByRole('alert')).toContainText("il n'accepte que des notes chiffrées")
+  await expect(page.getByRole('heading', { name: 'Aucun coffre à ce lien' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Commencer ici' })).toBeHidden()
   await server.stop()
 })
 
@@ -105,6 +105,12 @@ test('coupure au premier envoi : le lien noté reste le bon', async ({ page }) =
   )
   const link = await signUp(page)
   await expect(page.getByText("L'app réessaiera toute seule")).toBeVisible()
+
+  // Tant que rien n'est arrivé, l'app ne prétend pas le contraire.
+  await page.getByRole('link', { name: 'Réglages' }).click()
+  await page.getByRole('button', { name: 'Effacer les notes de cet appareil' }).click()
+  await expect(page.getByText('Tes notes ne sont que sur cet appareil')).toBeVisible()
+  await page.getByRole('button', { name: 'Annuler' }).click()
 
   // Même après avoir fermé l'app.
   await page.goto('/')

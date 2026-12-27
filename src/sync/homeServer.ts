@@ -50,7 +50,7 @@ export const newSettings = (home: HomeServer): ServerSettings => ({
 export const connectionLink = ({ url, token }: ServerSettings) => `${url}#${token}`
 
 export function isShared(url: string) {
-  return URL.canParse(url) && new URL(url).pathname.replace(/\/+$/, '') === GUESTS_PATH
+  return url.replace(/\/+$/, '').endsWith(GUESTS_PATH)
 }
 
 export const PLAIN_ON_SHARED =

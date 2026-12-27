@@ -16,10 +16,8 @@ export interface GuestLimits {
 
 /** Un historique plus court que celui du propriétaire : à 25 Mo le coffre, il prendrait un gigaoctet. */
 const KEPT = { recent: 3, days: 7 }
-/** Quand la place manque : le coffre et sa dernière copie, rien de plus. */
-const KEPT_WHEN_TIGHT = { recent: 1, days: 0 }
-/** Place maximale d'un coffre avec son historique, en nombre de coffres pleins. */
-const FULL_VAULTS_EACH = 4
+/** Place maximale de l'historique d'un coffre, en nombre de coffres pleins. */
+const FULL_VAULTS_IN_HISTORY = 3
 /** Au-delà, plus de nouveaux coffres : le reste est réservé à ceux qui existent. */
 const SHARE_FOR_NEWCOMERS = 0.8
 
@@ -36,6 +34,8 @@ async function folderSize(folder: string) {
     )
   return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0)
 }
+
+export class NoRoomError extends Error {}
 
 export class GuestVaults {
   readonly maxBytes: number
@@ -77,35 +77,48 @@ export class GuestVaults {
     return this.used() + 2 * bytes <= this.totalBytes * SHARE_FOR_NEWCOMERS
   }
 
-  hasRoom(id: string, bytes: number) {
-    const size = this.sizes.get(id)
-    if (size === undefined) return this.hasRoomForNew(bytes)
-    // L'historique peut être raccourci : un coffre qui ne grossit pas passe toujours.
-    return 2 * bytes <= size || this.used() - size + 2 * bytes <= this.totalBytes
-  }
-
-  private isTight(id: string, bytes: number) {
-    return (
-      this.used() + 2 * bytes > this.totalBytes ||
-      (this.sizes.get(id) ?? 0) + 2 * bytes > FULL_VAULTS_EACH * this.maxBytes
-    )
-  }
-
   read(id: string) {
     return this.storageOf(id).read()
   }
 
   async write(id: string, bytes: Buffer, expected: string | null) {
-    const kept = this.isTight(id, bytes.length) ? KEPT_WHEN_TIGHT : KEPT
-    this.pending += 2 * bytes.length
+    const needed = 2 * bytes.length
+    const size = this.sizes.get(id) ?? 0
+    const others = this.used() - size
+    this.pending += needed
     try {
-      return await this.store(id, bytes, expected, kept)
+      const missing = others + needed - this.totalBytes
+      // Un coffre qui ne grossit pas passe toujours, en raccourcissant son propre historique.
+      if (missing > 0 && !(await this.freeFromOthers(id, missing)) && needed > size)
+        throw new NoRoomError()
+      const { storage } = await this.writerOf(id)
+      storage.historyBytes = Math.min(
+        FULL_VAULTS_IN_HISTORY * this.maxBytes,
+        this.totalBytes - others - bytes.length,
+      )
+      try {
+        return await storage.write(bytes, expected)
+      } finally {
+        await this.measure(id)
+      }
     } finally {
-      this.pending -= 2 * bytes.length
+      this.pending -= needed
     }
   }
 
-  private async store(id: string, bytes: Buffer, expected: string | null, kept: typeof KEPT) {
+  /** Les notes de chacun passent avant les vieilles versions des autres. Rend faux si ça ne suffit pas. */
+  private async freeFromOthers(id: string, missing: number) {
+    const biggestFirst = [...this.sizes].filter(([other]) => other !== id)
+    for (const [other, before] of biggestFirst.toSorted(([, a], [, b]) => b - a)) {
+      await (await this.writerOf(other)).storage.shorten(0)
+      await this.measure(other)
+      missing -= before - (this.sizes.get(other) ?? 0)
+      if (missing <= 0) return true
+    }
+    return false
+  }
+
+  private async writerOf(id: string) {
     let writer = this.writers.get(id)
     if (!writer) {
       const storage = this.storageOf(id)
@@ -119,12 +132,7 @@ export class GuestVaults {
       this.writers.delete(id)
       throw error
     }
-    writer.storage.kept = kept
-    try {
-      return await writer.storage.write(bytes, expected)
-    } finally {
-      await this.measure(id)
-    }
+    return writer
   }
 
   private storageOf(id: string) {

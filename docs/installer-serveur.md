@@ -39,8 +39,7 @@ signale le serveur et demande un lien.
 - L'app n'y met que des notes chiffrées. Tu vois la taille des coffres, pas leur contenu.
 - Ton coffre à toi, celui du lien affiché à l'installation, reste à part et ne change pas.
 - Limites, à régler dans `.env` : 25 Mo par coffre (`MAX_MB_INSCRIT`) et 5 Go pour tous, historiques
-  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Quand la
-  place manque, l'historique est raccourci, mais les coffres existants continuent. Une même adresse
+  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Quand la place manque, les historiques sont raccourcis pour que les coffres existants continuent. Une même adresse
   peut en créer dix par jour. L'historique garde trois versions, puis une par jour sur sept jours.
 - Revenir à `INSCRIPTIONS=non` arrête les créations. Les coffres déjà là continuent de marcher.
 
@@ -87,6 +86,14 @@ Une fois la synchro à jour sur tous tes appareils, efface-les :
 docker compose exec sync sh -c 'rm -f /data/historique/*'
 ```
 
+Pour une personne inscrite, son dossier porte l'empreinte de son jeton, la partie de son lien après `#`.
+Elle peut la calculer elle-même et ne te donner que le résultat :
+
+```bash
+printf %s 'le-jeton' | sha256sum
+docker compose exec sync sh -c 'rm -f /data/coffres/<empreinte>/historique/*'
+```
+
 Pense aussi aux copies que tu as faites ailleurs. Changer de phrase ne change pas la clé du coffre : si
 quelqu'un a déjà pu copier une ancienne version et connaît l'ancienne phrase, il peut aussi lire la
 suite. Dans ce cas, crée un nouveau coffre et importes-y tes notes en Markdown.
@@ -99,6 +106,11 @@ suite. Dans ce cas, crée un nouveau coffre et importes-y tes notes en Markdown.
   port 8080. Dans le lien, remplace `<ton domaine>` par le tien.
   Avec nginx, ajoute `client_max_body_size 100m;` (1 Mo par défaut, trop peu pour un coffre) et
   `gzip off;` pour `/api/`. Quel que soit le proxy, ne compresse pas `/api/` : la synchro échouerait.
+  Si ton serveur est ouvert aux autres, ce proxy doit transmettre l'adresse des visiteurs (nginx :
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`), et `.env` contenir
+  `TRUSTED_PROXIES=private_ranges` (le script l'ajoute avec `:80`). Sinon, tous les visiteurs
+  partagent les mêmes limites. C'est aussi le cas des visiteurs en IPv6 si Docker n'est pas réglé
+  pour l'IPv6.
 - **Beaucoup d'images.** Un coffre peut faire 100 Mo. `MAX_MB=200` dans `.env` double la limite.
 - **Sans script.** Télécharge [`docker-compose.yml`](../deploy/docker-compose.yml), écris
   `SITE_ADDRESS=notes.exemple.fr` dans un fichier `.env` à côté, puis `docker compose up -d`.

@@ -241,7 +241,14 @@ describe('coffres des personnes inscrites', () => {
       expect(sent.status).toBe(204)
       tag = sent.headers.get('ETag')!
     }
-    expect((await guest(ALICE, 'PUT', { 'If-Match': '"x"' }, 'x'.repeat(1000))).status).toBe(507)
+    // Pour grossir, il prend la place des vieilles versions des autres, puis il n'y en a plus.
+    const history = join(folder, 'coffres', (await readdir(join(folder, 'coffres')))[0]!)
+    expect(await readdir(join(history, 'historique'))).toHaveLength(1)
+    const small = (await guest(ALICE)).headers.get('ETag')!
+    const grown = await guest(ALICE, 'PUT', { 'If-Match': small }, 'z'.repeat(400))
+    expect(grown.status).toBe(204)
+    const tooBig = { 'If-Match': grown.headers.get('ETag')! }
+    expect((await guest(ALICE, 'PUT', tooBig, 'z'.repeat(900))).status).toBe(507)
   })
 
   it('limite les nouveaux coffres par adresse, sans gêner les autres', async () => {
@@ -283,6 +290,23 @@ describe('coffres des personnes inscrites', () => {
     expect((await guest(ALICE)).status).toBe(429)
     for (const download of stuck) download.destroy()
     await vi.waitFor(async () => expect((await guest(BOB)).status).toBe(404))
+  })
+
+  it('ne retire que les plus vieilles versions d’un gros coffre', async () => {
+    const vaults = new GuestVaults(folder, { maxBytes: 1000, totalBytes: 100_000 })
+    const id = vaults.idOf(ALICE)!
+    const history = join(folder, 'coffres', id, 'historique')
+    await mkdir(history, { recursive: true })
+    for (let day = 1; day <= 6; day++)
+      await writeFile(
+        join(history, `0000000${day}_2026-01-0${day}T00-00-00.000Z.coffre`),
+        String(day).repeat(900),
+      )
+    await vaults.prepare()
+    const result = await vaults.write(id, Buffer.alloc(900), null)
+    expect(result.written).toBe(true)
+    const kept = await readdir(history)
+    expect(kept.toSorted().map((name) => Number(name.slice(0, 8)))).toEqual([5, 6, 7])
   })
 
   it('compte une adresse IPv6 par bloc /64', () => {

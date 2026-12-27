@@ -6,6 +6,11 @@ const NEW_VAULTS_PER_DAY = 10
 /** Chaque envoi tient en mémoire le temps d'arriver. */
 const REQUESTS_AT_ONCE = 6
 
+/** Mémoire que toutes les demandes ensemble peuvent occuper, à raison d'un coffre plein chacune. */
+const MEMORY = 256 * 1024 * 1024
+/** De quoi transférer un coffre sur une connexion lente, sans pouvoir garder sa place des heures. */
+export const GUEST_TIMEOUT = 10 * 60_000
+
 /** En IPv6, un abonné reçoit tout un bloc /64 : c'est lui qu'il faut compter, pas l'adresse. */
 export function networkOf(address: string) {
   if (!address.includes(':') || address.includes('.')) return address
@@ -26,16 +31,24 @@ export class Limits {
   private readonly ongoing = new Map<string, number>()
   private created = new Map<string, number>()
   private dayEnds = 0
+  private total = 0
+  private readonly maxTotal: number
 
-  /** Rend faux si cette adresse a déjà trop de demandes en cours ; sinon, appeler `leave` à la fin. */
+  constructor(maxVaultBytes: number) {
+    this.maxTotal = Math.max(4, Math.floor(MEMORY / maxVaultBytes))
+  }
+
+  /** Rend faux si cette adresse, ou tout le monde ensemble, a trop de demandes en cours ; sinon, appeler `leave` à la fin. */
   enter(client: string) {
     const count = this.ongoing.get(client) ?? 0
-    if (count >= REQUESTS_AT_ONCE) return false
+    if (count >= REQUESTS_AT_ONCE || this.total >= this.maxTotal) return false
+    this.total++
     this.ongoing.set(client, count + 1)
     return true
   }
 
   leave(client: string) {
+    this.total--
     const count = this.ongoing.get(client)! - 1
     if (count) this.ongoing.set(client, count)
     else this.ongoing.delete(client)

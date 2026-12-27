@@ -9,6 +9,8 @@ services:
       - sync
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?SITE_ADDRESS manquant dans .env}
+      # « private_ranges » derrière un autre proxy, pour limiter les abus par visiteur.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
     ports:
       - ${HTTP_PORT:-80}:80
       - ${HTTPS_PORT:-443}:443

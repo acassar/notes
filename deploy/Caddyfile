@@ -1,8 +1,8 @@
 {
-	# Derrière un autre proxy de la même machine ou du réseau local, l'adresse du visiteur est dans
-	# X-Forwarded-For.
+	# Derrière un autre proxy, l'adresse du visiteur est dans X-Forwarded-For. À n'activer que dans ce
+	# cas (TRUSTED_PROXIES=private_ranges) : sinon, un visiteur pourrait se faire passer pour un autre.
 	servers {
-		trusted_proxies static private_ranges
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
 		# Lit cet en-tête depuis la fin : le début est écrit par le visiteur, qui peut mentir.
 		trusted_proxies_strict
 	}

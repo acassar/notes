@@ -69,6 +69,11 @@ main() {
     mv .env.new .env
   fi
 
+  # Derrière un autre proxy, c'est lui qui connaît l'adresse des visiteurs.
+  if grep -qs '^SITE_ADDRESS=:' .env && ! grep -qs '^TRUSTED_PROXIES=' .env; then
+    echo "TRUSTED_PROXIES=private_ranges" >>.env
+  fi
+
   # Les réglages viennent de .env, pas d'une variable qui traînerait dans le terminal.
   unset SITE_ADDRESS INSCRIPTIONS
   [ -n "${NOTES_SKIP_PULL:-}" ] || docker compose pull

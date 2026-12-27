@@ -4,6 +4,7 @@ import { LockKeyhole } from '@lucide/vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
 import { confirmAction } from '@/composables/useDialogs'
 import { WrongSecretError } from '@/crypto/vault'
+import { getMeta } from '@/storage/db'
 import { useVaultStore } from '@/stores/vault'
 
 const vault = useVaultStore()
@@ -39,10 +40,15 @@ const recover = (next: string) =>
   attempt(() => vault.recover(recoveryKey.value, next), "Ce n'est pas la bonne clé de secours.")
 
 async function erase() {
+  const target = await getMeta('target')
+  const pending = target?.kind === 'server' && target.pending
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',
-    message:
-      'Ce qui est déjà synchronisé ou sauvegardé ailleurs y reste. Le reste sera perdu pour toujours.',
+    message: pending
+      ? 'Elles ne sont pas encore arrivées sur le serveur : sans sauvegarde, elles seront perdues pour toujours.'
+      : target?.kind === 'server'
+        ? 'Ce qui est déjà sur le serveur y reste, mais il faudra ton lien de connexion pour le retrouver. Si tu ne l’as pas noté ni sur un autre appareil, tes notes seront perdues pour toujours.'
+        : 'Ce qui est déjà synchronisé ou sauvegardé ailleurs y reste. Le reste sera perdu pour toujours.',
     action: 'Tout effacer ici',
     danger: true,
   })

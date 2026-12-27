@@ -93,8 +93,9 @@ async function disconnect() {
     !sync.shared ||
     (await confirmAction({
       title: 'Débrancher ce serveur ?',
-      message:
-        'Tes notes restent ici et sur le serveur. Pour y rebrancher cet appareil, il te faudra ton lien de connexion : copie-le avant.',
+      message: sync.pending
+        ? 'Tes notes ne sont pas encore arrivées sur le serveur. Elles restent ici, et ton lien de connexion ne servira plus.'
+        : 'Tes notes restent ici et sur le serveur. Pour y rebrancher cet appareil, il te faudra ton lien de connexion : copie-le avant.',
       action: 'Débrancher',
     }))
   if (sure) await sync.disconnect()
@@ -111,7 +112,7 @@ const createOnServer = (settings: ServerSettings) =>
       choosingServer.value = false
       showToast(
         sync.status === 'ok'
-          ? 'Synchro branchée.'
+          ? 'Synchro branchée. Copie ton lien de connexion et range-le.'
           : "Le serveur ne répond pas encore. L'app réessaiera toute seule.",
       )
     } else problem.value = sync.message
@@ -268,8 +269,8 @@ async function erase() {
   const sure = await confirmAction({
     title: 'Effacer les notes de cet appareil ?',
     message:
-      sync.kind === null
-        ? "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
+      sync.kind === null || sync.pending
+        ? 'Tes notes ne sont que sur cet appareil : sans sauvegarde, tes notes seront perdues pour toujours.'
         : vault.encrypted
           ? `Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ${sync.kind === 'server' ? 'ton lien de connexion et ' : ''}ta phrase secrète.`
           : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.',
