@@ -23,7 +23,9 @@ services:
     init: true
     restart: unless-stopped
     environment:
+      # Ces deux-là ne servent qu'à écrire le lien de connexion.
       SITE_ADDRESS: ${SITE_ADDRESS}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
       MAX_MB: ${MAX_MB:-100}
     volumes:
       - vault_data:/data

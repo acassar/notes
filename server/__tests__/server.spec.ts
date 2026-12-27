@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createVaultServer } from '../server.ts'
 import { outdated, VaultStorage } from '../storage.ts'
 
@@ -124,9 +124,15 @@ describe('serveur de synchro', () => {
 })
 
 describe('lancement par Node', () => {
-  const launch = (file: string) =>
+  const launch = (file: string, env = {}) =>
     spawn(process.execPath, [fileURLToPath(new URL(`../${file}`, import.meta.url))], {
-      env: { ...process.env, DATA_DIR: folder, PORT: '0', SITE_ADDRESS: 'notes.exemple.fr' },
+      env: {
+        ...process.env,
+        DATA_DIR: folder,
+        PORT: '0',
+        SITE_ADDRESS: 'notes.exemple.fr',
+        ...env,
+      },
     })
 
   it('crée un jeton, le donne dans le lien, et s’arrête proprement', async () => {
@@ -140,6 +146,9 @@ describe('lancement par Node', () => {
     const [link] = await once(launch('lien.ts').stdout, 'data')
     expect(String(link).trim()).toBe(`https://notes.exemple.fr/api/coffre#${token}`)
 
+    const [other] = await once(launch('lien.ts', { HTTPS_PORT: '8443' }).stdout, 'data')
+    expect(String(other)).toContain('https://notes.exemple.fr:8443/api/coffre#')
+
     child.kill('SIGTERM')
     const [code] = await once(child, 'exit')
     expect(code).toBe(0)
@@ -147,6 +156,36 @@ describe('lancement par Node', () => {
 })
 
 describe('historique', () => {
+  const files = async () => (await readdir(join(folder, 'historique'))).toSorted()
+
+  it('garde la dernière version même si l’horloge a reculé', async () => {
+    const future = Array.from({ length: 40 }, (_, day) =>
+      new Date(Date.UTC(2090, 0, 1 + day)).toISOString().replaceAll(':', '-'),
+    )
+    for (const name of future) await writeFile(join(folder, 'historique', `${name}.coffre`), '')
+    await create('nouveau')
+    const newest = (await files()).at(-1)!
+    expect(newest).toBe('2090-02-09T00-00-00.001Z.coffre')
+    expect(await readFile(join(folder, 'historique', newest), 'utf8')).toBe('nouveau')
+  })
+
+  it('ne laisse pas de fichier à moitié écrit, et le dit si le coffre n’est pas enregistré', async () => {
+    // Un dossier à la place du coffre : le renommage échoue, comme sur un disque en panne.
+    const storage = new VaultStorage(folder)
+    vi.spyOn(storage, 'read').mockResolvedValue(null)
+    await mkdir(join(folder, 'notes.coffre'))
+    await expect(storage.write(Buffer.from('x'), null)).rejects.toThrow('EISDIR')
+    expect(await readdir(folder)).not.toContain('notes.coffre.tmp')
+  })
+
+  it('efface au démarrage les restes d’une coupure', async () => {
+    await writeFile(join(folder, 'notes.coffre.tmp'), 'début')
+    await writeFile(join(folder, 'historique', 'x.coffre.tmp'), 'début')
+    await new VaultStorage(folder).prepare()
+    expect(await readdir(folder)).toEqual(['historique'])
+    expect(await files()).toEqual([])
+  })
+
   it('garde les dix dernières versions, puis une par jour pendant trente jours', () => {
     const days = Array.from({ length: 40 }, (_, day) =>
       new Date(Date.UTC(2026, 0, 1 + day)).toISOString().slice(0, 10),

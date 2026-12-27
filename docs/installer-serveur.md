@@ -40,9 +40,19 @@ Ces commandes se lancent depuis `~/notes-serveur`.
 | Voir ce qui ne va pas  | `docker compose logs`                                                         |
 | Récupérer l'historique | `docker compose cp sync:/data/historique ./historique`                        |
 
+## Retrouver une note perdue
+
 L'historique contient les dix dernières versions du coffre, puis la dernière de chaque jour sur trente
-jours. Chaque fichier `.coffre` s'importe dans Réglages, « Importer un coffre ». Il vit sur la même
-machine que le coffre : copie-le ailleurs de temps en temps.
+jours. Importer une ancienne version dans tes notes actuelles ne ramène pas ce que tu as modifié ou
+supprimé depuis : la fusion garde toujours le plus récent. Pour revenir en arrière :
+
+1. Récupère l'historique avec la commande ci-dessus, et choisis un fichier `.coffre` d'avant l'erreur.
+2. Ouvre l'app dans une fenêtre de navigation privée, « J'ai déjà un coffre », puis ce fichier.
+3. Copie le texte voulu, ou exporte tout en Markdown dans Réglages.
+4. Dans ton app habituelle, colle le texte ou importe les fichiers Markdown (les images ne suivent pas).
+
+L'historique vit sur la même machine que le coffre : copie-le ailleurs de temps en temps. Il peut
+occuper jusqu'à quarante fois la taille du coffre.
 
 ## Cas particuliers
 

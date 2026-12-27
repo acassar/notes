@@ -24,6 +24,11 @@ export function outdated(names: string[]) {
   return newestFirst.filter((name) => !kept.has(name))
 }
 
+/** `2026-12-27T21-00-22.765Z.coffre` : trié par nom, donc par date, et valable sur tout système. */
+const versionName = (time: number) => `${new Date(time).toISOString().replaceAll(':', '-')}.coffre`
+const versionTime = (name: string) =>
+  Date.parse(name.slice(0, -'.coffre'.length).replace(/T(\d\d)-(\d\d)-/, 'T$1:$2:'))
+
 /** Un coffre dans un dossier : `notes.coffre`, et ses versions passées dans `historique/`. */
 export class VaultStorage {
   private readonly folder: string
@@ -43,6 +48,10 @@ export class VaultStorage {
     const probe = join(this.folder, '.essai')
     await (await open(probe, 'w')).close()
     await rm(probe)
+    // Restes d'une écriture coupée net.
+    for (const parent of [this.folder, this.history])
+      for (const entry of await readdir(parent))
+        if (entry.endsWith('.tmp')) await rm(join(parent, entry), { force: true })
   }
 
   async read(): Promise<Buffer | null> {
@@ -70,23 +79,38 @@ export class VaultStorage {
     return { written: true, etag: etagOf(bytes) }
   }
 
+  private async versions() {
+    return (await readdir(this.history)).filter((entry) => entry.endsWith('.coffre')).toSorted()
+  }
+
   private async archive(bytes: Buffer) {
-    const name = `${new Date().toISOString().replaceAll(':', '-')}.coffre`
-    await this.writeWhole(join(this.history, name), bytes)
-    const names = (await readdir(this.history)).filter((entry) => entry.endsWith('.coffre'))
-    for (const old of outdated(names)) await rm(join(this.history, old), { force: true })
+    // Si l'horloge a reculé, la nouvelle version reste la dernière : sinon elle serait la première
+    // supprimée.
+    const latest = versionTime((await this.versions()).at(-1) ?? '') || 0
+    const name = versionName(Math.max(Date.now(), latest + 1))
+    try {
+      await this.writeWhole(join(this.history, name), bytes)
+    } finally {
+      // Même après un échec : sur un disque plein, c'est ce qui libère de la place.
+      for (const old of outdated(await this.versions())) await rm(join(this.history, old))
+    }
   }
 
   /** Écrit à côté puis renomme : après une coupure, on a l'ancien ou le nouveau, jamais un bout. */
   private async writeWhole(path: string, bytes: Buffer) {
     const temporary = `${path}.tmp`
-    const file = await open(temporary, 'w', 0o600)
     try {
-      await file.writeFile(bytes)
-      await file.sync()
-    } finally {
-      await file.close()
+      const file = await open(temporary, 'w', 0o600)
+      try {
+        await file.writeFile(bytes)
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await rename(temporary, path)
+    } catch (error) {
+      await rm(temporary, { force: true })
+      throw error
     }
-    await rename(temporary, path)
   }
 }
