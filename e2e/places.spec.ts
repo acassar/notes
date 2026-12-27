@@ -128,3 +128,14 @@ test('un coffre lisible trouvé là où on en attend un chiffré ne s’ouvre pa
   await other.getByRole('button', { name: 'Ouvrir quand même' }).click()
   await expect(badge(other)).toContainText('Non chiffré, dans un fichier')
 })
+
+test('un fichier refusé n’est pas gardé comme destination', async ({ page }) => {
+  await fakeFilePicker(page)
+  await page.goto('/')
+  await choosePlace(page, 'Sans chiffrement')
+  await page.getByRole('button', { name: 'Ouvrir un fichier existant' }).click()
+  await expect(page.getByRole('alert')).toContainText("Ce n'est pas un coffre de Notes.")
+  await page.getByRole('button', { name: 'Garder sur cet appareil' }).click()
+  await expect(badge(page)).toContainText('Non chiffré, sur cet appareil')
+  expect(await readFile(page)).toEqual([])
+})

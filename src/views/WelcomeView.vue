@@ -108,6 +108,7 @@ const openCreated = () =>
 
 const createPlain = (where: 'device' | 'file') =>
   attempt(async () => {
+    target = {}
     if (where === 'file') {
       const handle = await pickFile('create-plain')
       if (!handle) return
@@ -135,8 +136,8 @@ const chooseFile = () =>
     if (!canPickFiles()) return picker.value?.click()
     const handle = await pickFile('open')
     if (!handle) return
-    target = { handle }
     use(new Uint8Array(await (await handle.getFile()).arrayBuffer()))
+    target = { handle }
   })
 
 const readPicked = (event: Event) =>
@@ -152,9 +153,9 @@ const readPicked = (event: Event) =>
 const reachServer = (server: ServerSettings) =>
   attempt(async () => {
     const remote = await new ServerProvider(server).read()
-    target = { server }
     if (remote.status === 'data') use(remote.bytes)
     else go('new-on-server')
+    target = { server }
   })
 
 const createOnServer = () =>

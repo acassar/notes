@@ -19,7 +19,16 @@ import {
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
 import { mergeItems } from '@/model/merge'
 import { pictureIds } from '@/model/text'
-import { database, deleteMeta, eraseEverything, getMeta, historyRange, setMeta } from '@/storage/db'
+import {
+  database,
+  deleteMeta,
+  eraseEverything,
+  getMeta,
+  historyRange,
+  setMeta,
+  type PreviousVault,
+  type StoredTarget,
+} from '@/storage/db'
 import type { LocalVault } from '@/sync/engine'
 import type { VaultContent } from '@/sync/vaultFile'
 import { claimTab, takeOver } from '@/utils/singleTab'
@@ -37,6 +46,9 @@ export interface PastVersion {
   doc: JSONContent
 }
 
+/** Les réglages de synchro, chiffrés avec la nouvelle clé pour être enregistrés avec elle. */
+export type TargetFor = (key: VaultKey) => Promise<StoredTarget>
+
 type NotePatch = Partial<
   Pick<Note, 'title' | 'doc' | 'notebookId' | 'tags' | 'pinned' | 'favorite' | 'trashedAt'>
 >
@@ -53,6 +65,7 @@ export const useVaultStore = defineStore('vault', () => {
 
   let key: VaultKey | undefined
   let deviceId = ''
+  let previousVaults: PreviousVault[] = []
   const beforeRead = new Set<() => void>()
   const beforeLock = new Set<() => Promise<void> | void>()
   const lastSnapshot = new Map<string, number>()
@@ -281,6 +294,12 @@ export const useVaultStore = defineStore('vault', () => {
     revision: () => revision.value,
     applyRemote,
     adoptHeader: (next) => void saveHeader(next),
+    previousKey: (vaultId) => previousVaults.find((old) => old.vaultId === vaultId)?.key,
+    forgetPrevious: () => {
+      if (!previousVaults.length) return
+      previousVaults = []
+      void deleteMeta('previous')
+    },
   })
 
   const flushEditors = () => beforeRead.forEach((flush) => flush())
@@ -310,6 +329,7 @@ export const useVaultStore = defineStore('vault', () => {
       deviceId = crypto.randomUUID().slice(0, 8)
       await setMeta('deviceId', deviceId)
     }
+    previousVaults = (await getMeta('previous')) ?? []
     const rows = await (await database()).getAll('items')
     const loaded = await Promise.all(
       rows.map(async (row) => JSON.parse(fromUtf8(await open(openedKey, row.sealed, row.id)))),
@@ -326,7 +346,11 @@ export const useVaultStore = defineStore('vault', () => {
   async function close() {
     flushEditors()
     for (const wait of beforeLock) await wait()
-    await queue
+    // Une frappe peut s'ajouter pendant l'attente : on attend jusqu'à ce que la file soit vide.
+    for (let last; last !== queue;) {
+      last = queue
+      await last
+    }
     key = undefined
     items.clear()
     lastSnapshot.clear()
@@ -383,21 +407,27 @@ export const useVaultStore = defineStore('vault', () => {
    * Chiffre des notes qui ne l'étaient pas, ou l'inverse. C'est un nouveau coffre, avec un nouvel
    * identifiant : un ancien fichier resté lisible ne peut donc pas se remélanger au coffre chiffré.
    */
-  function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey) {
+  function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey, targetFor?: TargetFor) {
     flushEditors()
     // Dans la même file que les écritures : ce qui est modifié pendant attendra la nouvelle clé.
-    const conversion = queue.then(() => convert(nextHeader, nextKey))
+    const conversion = queue.then(() => convert(nextHeader, nextKey, targetFor))
     queue = conversion.catch(() => {})
     return conversion
   }
 
-  async function convert(created: VaultHeader, nextKey: VaultKey) {
+  async function convert(created: VaultHeader, nextKey: VaultKey, targetFor?: TargetFor) {
     const previous = header.value!
     const previousKey = key!
     const nextHeader: VaultHeader = {
       ...created,
       replaces: [...(previous.replaces ?? []), previous.vaultId],
     }
+    // Vers un coffre chiffré, aucune ancienne clé ne doit rester en clair sur l'appareil.
+    const nextPrevious = [
+      ...previousVaults,
+      { vaultId: previous.vaultId, key: previousKey },
+    ].filter((old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION)
+    const target = await targetFor?.(nextKey)
     const db = await database()
     const rows = await Promise.all(
       [...items.values()].map(async (item) => ({
@@ -419,14 +449,15 @@ export const useVaultStore = defineStore('vault', () => {
     await Promise.all([
       tx.objectStore('meta').put(nextHeader, 'header'),
       tx.objectStore('meta').delete('rememberedKey'),
-      // Ses réglages étaient chiffrés avec l'ancienne clé ; la synchro les réécrit juste après.
-      tx.objectStore('meta').delete('target'),
+      tx.objectStore('meta').put(nextPrevious, 'previous'),
+      target && tx.objectStore('meta').put(target, 'target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
       ...past.map((row) => tx.objectStore('history').put(row)),
       tx.done,
     ])
     key = nextKey
     header.value = nextHeader
+    previousVaults = nextPrevious
     remembered.value = false
   }
 
@@ -434,11 +465,12 @@ export const useVaultStore = defineStore('vault', () => {
     const created = await createVault(passphrase)
     return {
       recoveryKey: created.recoveryKey,
-      finish: () => replaceWith(created.header, created.key),
+      finish: (targetFor?: TargetFor) => replaceWith(created.header, created.key, targetFor),
     }
   }
 
-  const removeEncryption = () => replaceWith(createPlainHeader(), NO_ENCRYPTION)
+  const removeEncryption = (targetFor?: TargetFor) =>
+    replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
 
   async function join(openedKey: VaultKey, joined: VaultContent) {
     await saveHeader(joined.header)

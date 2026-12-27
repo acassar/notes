@@ -16,7 +16,7 @@ interface HeaderBase {
   vaultId: string
   /** Change avec la phrase secrète : l'en-tête le plus récent l'emporte à la synchro. */
   updatedAt: number
-  /** Coffres dont celui-ci a pris la suite en changeant de chiffrement : il peut les remplacer. */
+  /** Coffres dont celui-ci a pris la suite : les appareils restés sur eux savent quoi dire. */
   replaces?: string[]
 }
 

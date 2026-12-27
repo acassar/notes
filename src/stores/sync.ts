@@ -14,7 +14,7 @@ import {
 } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
-import { useVaultStore } from './vault'
+import { useVaultStore, type TargetFor } from './vault'
 
 export type SyncStatus =
   | 'off'
@@ -115,12 +115,12 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync.value = null
   }
 
-  const currentTarget = async (): Promise<StoredTarget> =>
+  const currentTarget: TargetFor = async (key) =>
     handle
       ? { kind: 'file', handle }
       : {
           kind: 'server',
-          sealed: await seal(vault.local().key, utf8(JSON.stringify(server)), 'serveur'),
+          sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
         }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
@@ -149,7 +149,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function keepIfWorking() {
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
-      await setMeta('target', await currentTarget())
+      await setMeta('target', await currentTarget(vault.local().key))
       return true
     }
     detach()
@@ -158,9 +158,15 @@ export const useSyncStore = defineStore('sync', () => {
     return false
   }
 
-  /** Change le chiffrement, puis remplace la copie distante par le nouveau coffre. */
-  async function switchVault(convert: () => Promise<void>) {
-    if (!provider) return convert()
+  /**
+   * Change le chiffrement, puis remplace la copie distante par le nouveau coffre. Rend faux si
+   * cette copie garde encore son ancienne forme.
+   */
+  async function switchVault(convert: (targetFor?: TargetFor) => Promise<void>) {
+    if (!provider) {
+      await convert()
+      return true
+    }
     // La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient.
     await run({ full: true })
     if (status.value !== 'ok')
@@ -169,12 +175,12 @@ export const useSyncStore = defineStore('sync', () => {
       )
     engine = null
     try {
-      await convert()
+      await convert(currentTarget)
     } finally {
       attach(provider, true)
     }
-    await setMeta('target', await currentTarget())
     await run({ full: true })
+    return (status.value as SyncStatus) === 'ok'
   }
 
   async function disconnect() {

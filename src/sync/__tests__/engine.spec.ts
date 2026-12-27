@@ -6,6 +6,7 @@ import {
   DamagedDataError,
   type EncryptedHeader,
   type VaultHeader,
+  type VaultKey,
 } from '@/crypto/vault'
 import type { Item, Notebook } from '@/model/items'
 import { OtherVaultError, ReplacedVaultError, SyncEngine, type LocalVault } from '../engine'
@@ -45,7 +46,7 @@ class Memory implements SyncProvider {
 }
 
 class Device implements LocalVault {
-  key = key
+  key: VaultKey = key
   own: VaultHeader = header
   map = new Map<string, Item>()
   count = 0
@@ -61,6 +62,9 @@ class Device implements LocalVault {
   items = () => this.map
   revision = () => this.count
   applyRemote = (items: Item[]) => items.forEach((item) => this.map.set(item.id, item))
+  previous?: { vaultId: string; key: VaultKey }
+  previousKey = (id: string) => (this.previous?.vaultId === id ? this.previous.key : undefined)
+  forgetPrevious = () => void (this.previous = undefined)
   adoptHeader = (next: VaultHeader) => void (this.own = next)
 
   add(name: string) {
@@ -178,13 +182,23 @@ describe('synchro', () => {
     a.add('un')
     await a.engine.sync()
     await b.engine.sync()
+    // b écrit encore dans l'ancien coffre pendant que a change de chiffrement.
+    b.add('deux')
+    await b.engine.sync()
     const next = await createVault('autre phrase')
+    a.previous = { vaultId: header.vaultId, key }
     a.key = next.key
     a.own = { ...next.header, replaces: [header.vaultId] }
     await a.engine.sync({ full: true })
     expect(readHeader(remote.bytes!).vaultId).toBe(next.header.vaultId)
+    expect(a.names()).toEqual(['deux', 'un'])
     await expect(b.engine.sync()).rejects.toBeInstanceOf(ReplacedVaultError)
-    expect(b.names()).toEqual(['un'])
+    // Une fois remplacée, l'ancienne forme n'est plus acceptée : on ne pourrait plus s'y fier.
+    const stale = new Memory()
+    const c = new Device('c', stale)
+    await c.engine.sync()
+    remote.put(stale.bytes!)
+    await expect(a.engine.sync()).rejects.toBeInstanceOf(OtherVaultError)
   })
 
   it("refuse le coffre de quelqu'un d'autre, même pour réparer", async () => {

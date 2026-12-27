@@ -1,11 +1,16 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Bytes } from '@/crypto/bytes'
-import type { VaultHeader } from '@/crypto/vault'
+import type { VaultHeader, VaultKey } from '@/crypto/vault'
 
 export type StoredTarget =
   | { kind: 'file'; handle: FileSystemFileHandle }
   /** L'adresse et le jeton du serveur, chiffrés avec la clé du coffre. */
   | { kind: 'server'; sealed: Bytes }
+
+export interface PreviousVault {
+  vaultId: string
+  key: VaultKey
+}
 
 interface Meta {
   header: VaultHeader
@@ -13,6 +18,11 @@ interface Meta {
   target: StoredTarget
   /** Présente seulement si on a choisi de rester déverrouillé sur cet appareil. */
   rememberedKey: CryptoKey
+  /**
+   * Après un changement de chiffrement, de quoi lire l'ancienne copie distante avant de la
+   * remplacer. Ne contient une vraie clé que si les notes ne sont plus chiffrées.
+   */
+  previous: PreviousVault[]
 }
 
 /** Tout ce qui vient des notes est chiffré avant d'arriver ici, sauf si on a choisi le contraire. */

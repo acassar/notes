@@ -14,6 +14,10 @@ export interface LocalVault {
   revision(): number
   applyRemote(items: Item[]): void
   adoptHeader(header: VaultHeader): void
+  /** Clé d'une ancienne forme de ce coffre, tant que sa copie distante n'a pas été remplacée. */
+  previousKey(vaultId: string): VaultKey | undefined
+  /** La copie distante est à jour : les anciennes formes ne doivent plus être acceptées. */
+  forgetPrevious(): void
 }
 
 export class OtherVaultError extends Error {}
@@ -43,6 +47,7 @@ export class SyncEngine {
       try {
         await this.once(repair)
         this.established = true
+        this.local.forgetPrevious()
         return
       } catch (error) {
         if (!(error instanceof RemoteChangedError)) throw error
@@ -84,8 +89,15 @@ export class SyncEngine {
       const theirs = readHeader(bytes)
       const ours = this.local.header()
       if (theirs.vaultId !== ours.vaultId) {
-        // L'ancienne forme de ce même coffre : tout son contenu est déjà ici, on la remplace.
-        if (ours.replaces?.includes(theirs.vaultId)) return true
+        const previous = this.local.previousKey(theirs.vaultId)
+        if (previous) {
+          // L'ancienne forme de ce coffre : on prend ce qu'un autre appareil a pu y ajouter, puis
+          // on la remplace.
+          const old = await decodeVault(previous, bytes)
+          const { changed } = mergeItems(this.local.items(), old.items)
+          if (changed.length) this.local.applyRemote(changed)
+          return true
+        }
         throw theirs.replaces?.includes(ours.vaultId)
           ? new ReplacedVaultError()
           : new OtherVaultError()

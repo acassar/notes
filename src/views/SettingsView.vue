@@ -11,7 +11,7 @@ import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/
 import { markdownToNote, notesToZip } from '@/editor/markdown'
 import { usePreferencesStore } from '@/stores/preferences'
 import { explainSyncError, useSyncStore } from '@/stores/sync'
-import { useVaultStore } from '@/stores/vault'
+import { useVaultStore, type TargetFor } from '@/stores/vault'
 import { canPickFiles, pickFile } from '@/sync/fileProvider'
 import type { ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, encodeVault, readHeader } from '@/sync/vaultFile'
@@ -163,7 +163,10 @@ async function changePassphrase(next: string) {
 // --- Chiffrer, ou ne plus chiffrer ----------------------------------------------------------------
 
 const newRecoveryKey = ref('')
-let finishEncryption: () => Promise<void>
+let finishEncryption: (targetFor?: TargetFor) => Promise<void>
+
+const NOT_REPLACED =
+  "Attention, la copie synchronisée garde son ancienne forme tant que la synchro n'a pas abouti."
 
 const prepareEncryption = (passphrase: string) =>
   attempt(async () => {
@@ -174,9 +177,10 @@ const prepareEncryption = (passphrase: string) =>
 
 const encrypt = () =>
   attempt(async () => {
-    await sync.switchVault(finishEncryption)
-    showToast('Notes chiffrées.')
+    const replaced = await sync.switchVault(finishEncryption)
     newRecoveryKey.value = ''
+    if (replaced) showToast('Notes chiffrées.')
+    else problem.value = `Notes chiffrées ici. ${NOT_REPLACED}`
   })
 
 async function removeEncryption() {
@@ -190,8 +194,8 @@ async function removeEncryption() {
   })
   if (!sure) return
   await attempt(async () => {
-    await sync.switchVault(vault.removeEncryption)
-    showToast('Chiffrement enlevé.')
+    if (await sync.switchVault(vault.removeEncryption)) showToast('Chiffrement enlevé.')
+    else problem.value = `Chiffrement enlevé ici. ${NOT_REPLACED}`
   })
 }
 
@@ -385,7 +389,8 @@ async function erase() {
         <summary>Chiffrer mes notes</summary>
         <p class="hint">
           La copie synchronisée sera chiffrée aussi, et tes autres appareils devront rouvrir les
-          notes. Une sauvegarde lisible faite avant le restera : pense à la supprimer.
+          notes. Les copies lisibles faites avant le restent, comme une sauvegarde ou l'historique
+          d'un serveur : pense à les supprimer.
         </p>
         <NewPassphrase action="Continuer" :busy @submit="prepareEncryption" />
       </details>
