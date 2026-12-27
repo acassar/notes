@@ -56,7 +56,7 @@ test('commencer directement sur un serveur encore vide', async ({ page }) => {
   await expect(badge(page)).toContainText('Sur un serveur')
   await expect(badge(page)).toContainText('Synchronisé')
   expect(await placeOf(page)).toBe('server')
-  expect(server.content()).not.toBeNull()
+  expect(await server.content()).not.toBeNull()
   await server.stop()
 })
 
