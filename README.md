@@ -14,6 +14,7 @@ pnpm dev        # http://localhost:5173
 
 | Commande         | Rôle                                                                    |
 | ---------------- | ----------------------------------------------------------------------- |
+| `pnpm server`    | Le serveur de synchro (données et jeton dans `data/`)                   |
 | `pnpm build`     | Build de production dans `dist/`, avec le service worker                |
 | `pnpm lint`      | oxlint et ESLint                                                        |
 | `pnpm typecheck` | TypeScript strict                                                       |
@@ -22,14 +23,18 @@ pnpm dev        # http://localhost:5173
 
 ## Mettre en ligne
 
-Ce sont des fichiers statiques, mais **HTTPS est obligatoire** : sans lui, le navigateur ne donne ni
-chiffrement, ni installation, ni accès aux fichiers.
+Une commande installe l'app et son serveur de synchro sur une machine qui a Docker et un domaine :
+voir [docs/installer-serveur.md](docs/installer-serveur.md). Les images sont publiées à chaque
+changement de `main`. Pour construire depuis les sources :
 
 ```bash
 cd deploy
 cp .env.example .env    # y mettre le domaine
-docker compose up -d --build
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
+
+**HTTPS est obligatoire** : sans lui, le navigateur ne donne ni chiffrement, ni installation, ni accès
+aux fichiers.
 
 ## La synchro par fichier
 
@@ -61,6 +66,7 @@ src/
   sync/      moteur, format du coffre, et un « provider » par moyen de synchro
   stores/    état de l'app (Pinia) : coffre ouvert, synchro, préférences
   editor/    TipTap, images, import et export Markdown
+server/      serveur de synchro, sans dépendance, lancé tel quel par Node
 ```
 
 - **Chiffrement.** Une clé maîtresse aléatoire chiffre tout en AES-256-GCM. La phrase secrète (via
@@ -70,7 +76,7 @@ src/
   taille. Sur l'appareil, en plus : le nombre d'éléments et leurs tailles.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
   même note sans se voir, la plus récente garde sa place et l'autre devient une « copie en conflit ».
-- **Ajouter un moyen de synchro.** Implémenter `SyncProvider` (`read` et `write`). Le serveur est
-  déjà prêt côté app : voir [docs/protocole-serveur.md](docs/protocole-serveur.md).
+- **Ajouter un moyen de synchro.** Implémenter `SyncProvider` (`read` et `write`). Pour écrire un
+  autre serveur, voir [docs/protocole-serveur.md](docs/protocole-serveur.md).
 - **Tout voyage à chaque synchro.** C'est simple et solide pour du texte. Les images sont réduites à
   1600 px, mais des centaines de photos rendront la synchro lente.
