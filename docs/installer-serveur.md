@@ -17,7 +17,7 @@ serveur. L'installation met aussi en place l'app elle-même, à la même adresse
 curl -fsSL https://raw.githubusercontent.com/acassar/notes/main/deploy/install.sh | sh
 ```
 
-Le script demande ton domaine, démarre le serveur et affiche ton **lien de connexion**. Tout est
+Le script demande ton domaine, puis si tu veux ouvrir ton serveur aux autres (voir plus bas), démarre le serveur et affiche ton **lien de connexion**. Tout est
 rangé dans `~/notes-serveur`.
 
 ## Connecter l'app
@@ -26,7 +26,25 @@ rangé dans `~/notes-serveur`.
 le jeton se remplit tout seul. Fais de même, avec le même lien, sur les appareils suivants.
 
 Ce lien donne accès au coffre : qui l'a peut le télécharger ou l'écraser. Si le coffre est chiffré,
-il faut encore ta phrase secrète ou ta clé de secours pour lire les notes. Un serveur garde un seul coffre.
+il faut encore ta phrase secrète ou ta clé de secours pour lire les notes.
+
+## Ouvrir ton serveur aux autres
+
+L'app demande toujours, à sa propre adresse, s'il y a un serveur. Avec `INSCRIPTIONS=oui` dans `.env`,
+elle le propose d'office : toute personne qui ouvre ton app peut y créer son coffre, sans que tu lui
+donnes rien. Elle peut toujours choisir son propre serveur à la place. Par défaut, c'est `non` : l'app
+signale le serveur et demande un lien.
+
+- Chaque personne a son coffre et son lien de connexion, à noter : tu ne peux pas le lui redonner.
+- L'app n'y met que des notes chiffrées. Tu vois la taille des coffres, pas leur contenu.
+- Ton coffre à toi, celui du lien affiché à l'installation, reste à part et ne change pas.
+- Limites, à régler dans `.env` : 25 Mo par coffre (`MAX_MB_INSCRIT`) et 5 Go pour tous, historiques
+  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Une même adresse
+  peut en créer dix par jour. L'historique garde trois versions, puis une par jour sur sept jours.
+- Revenir à `INSCRIPTIONS=non` arrête les créations. Les coffres déjà là continuent de marcher.
+
+Après un changement dans `.env` : `docker compose up -d`. Les coffres sont dans `/data/coffres`, un
+dossier par personne.
 
 ## Ensuite
 

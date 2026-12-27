@@ -3,8 +3,7 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, statfs } from 'node:f
 import { dirname, join } from 'node:path'
 
 /** Les toutes dernières versions, puis une par jour : de quoi rattraper une bêtise vue plus tard. */
-const RECENT_VERSIONS = 10
-const DAYS_KEPT = 30
+const KEPT = { recent: 10, days: 30 }
 const VERSIONS_NEVER_SACRIFICED = 3
 
 export const etagOf = (bytes: Buffer) => `"${createHash('sha256').update(bytes).digest('hex')}"`
@@ -22,13 +21,13 @@ const rankOf = (name: string) => Number(name.split('_')[0])
 const dayOf = (name: string) => name.split('_')[1]?.slice(0, 10)
 
 /** Parmi des noms de versions, ceux qu'on peut supprimer. */
-export function outdated(names: string[]) {
+export function outdated(names: string[], { recent, days: daysKept } = KEPT) {
   const newestFirst = names.toSorted().toReversed()
-  const kept = new Set(newestFirst.slice(0, RECENT_VERSIONS))
+  const kept = new Set(newestFirst.slice(0, recent))
   const days = new Set<string | undefined>()
   for (const name of newestFirst) {
     const day = dayOf(name)
-    if (days.has(day) || days.size === DAYS_KEPT) continue
+    if (days.has(day) || days.size === daysKept) continue
     days.add(day)
     kept.add(name)
   }
@@ -40,9 +39,11 @@ export class VaultStorage {
   private readonly folder: string
   private readonly current: string
   private readonly history: string
+  private readonly kept: typeof KEPT
   private queue: Promise<unknown> = Promise.resolve()
 
-  constructor(folder: string) {
+  constructor(folder: string, kept = KEPT) {
+    this.kept = kept
     this.folder = folder
     this.current = join(folder, 'notes.coffre')
     this.history = join(folder, 'historique')
@@ -100,7 +101,7 @@ export class VaultStorage {
     if (latest && bytes.equals(await readFile(join(this.history, latest)))) return
     const name = versionName(latest ? rankOf(latest) + 1 : 1, new Date())
     await this.writeMakingRoom(join(this.history, name), bytes)
-    for (const old of outdated(await this.versions())) await rm(join(this.history, old))
+    for (const old of outdated(await this.versions(), this.kept)) await rm(join(this.history, old))
   }
 
   /**

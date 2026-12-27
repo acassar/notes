@@ -4,7 +4,7 @@ import { ArrowLeft } from '@lucide/vue'
 import PlaceBadge from '@/components/PlaceBadge.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
-import ServerForm from '@/components/ServerForm.vue'
+import ServerChoice from '@/components/ServerChoice.vue'
 import { askText, confirmAction } from '@/composables/useDialogs'
 import { showToast } from '@/composables/useToast'
 import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/vault'
@@ -14,6 +14,7 @@ import { explainSyncError, useSyncStore } from '@/stores/sync'
 import { useVaultStore, type TargetFor } from '@/stores/vault'
 import { canPickFiles, pickFile } from '@/sync/fileProvider'
 import type { ServerSettings } from '@/sync/serverProvider'
+import { PLAIN_ON_SHARED } from '@/sync/homeServer'
 import { decodeVault, encodeVault, readHeader } from '@/sync/vaultFile'
 import { download, today } from '@/utils/download'
 import { fullDate, plural } from '@/utils/format'
@@ -86,6 +87,23 @@ const connectServer = (settings: ServerSettings) =>
       showToast('Synchro branchée.')
     } else problem.value = sync.message
   })
+
+async function disconnect() {
+  const sure =
+    !sync.shared ||
+    (await confirmAction({
+      title: 'Débrancher ce serveur ?',
+      message:
+        'Tes notes restent ici et sur le serveur. Pour y rebrancher cet appareil, il te faudra ton lien de connexion : copie-le avant.',
+      action: 'Débrancher',
+    }))
+  if (sure) await sync.disconnect()
+}
+
+async function copyLink() {
+  await navigator.clipboard.writeText(sync.link())
+  showToast('Lien copié. Garde-le pour toi.')
+}
 
 async function repair() {
   const sure = await confirmAction({
@@ -215,6 +233,10 @@ function cancelEncryption() {
 }
 
 async function removeEncryption() {
+  if (sync.shared) {
+    problem.value = PLAIN_ON_SHARED
+    return
+  }
   const sure = await confirmAction({
     title: 'Ne plus chiffrer tes notes ?',
     message: sync.kind
@@ -237,7 +259,7 @@ async function erase() {
       sync.kind === null
         ? "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
         : vault.encrypted
-          ? 'Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ta phrase secrète.'
+          ? `Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ${sync.kind === 'server' ? 'ton lien de connexion et ' : ''}ta phrase secrète.`
           : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.',
     action: 'Tout effacer ici',
     danger: true,
@@ -301,7 +323,16 @@ async function erase() {
           >
             Synchroniser maintenant
           </button>
-          <button class="button" @click="sync.disconnect()">Débrancher</button>
+          <button class="button" @click="disconnect">Débrancher</button>
+        </div>
+        <div v-if="sync.kind === 'server'" class="choice">
+          <h3>Tes autres appareils</h3>
+          <p class="hint">
+            Colle-y ton lien de connexion, dans « Sur un serveur ». Note-le aussi quelque part : si
+            tu perds tous tes appareils, il faut ce lien pour retrouver ton coffre. Garde-le pour
+            toi.
+          </p>
+          <button class="button" @click="copyLink">Copier le lien de connexion</button>
         </div>
       </template>
 
@@ -333,8 +364,15 @@ async function erase() {
         </div>
         <div class="choice">
           <h3>Un serveur</h3>
-          <p class="hint">Le tien, installé chez toi ou ailleurs.</p>
-          <ServerForm v-if="choosingServer" action="Brancher" :busy @submit="connectServer" />
+          <p class="hint">Celui proposé par cette app s'il y en a un, ou le tien.</p>
+          <ServerChoice
+            v-if="choosingServer"
+            action="Brancher"
+            :busy
+            :encrypted="vault.encrypted"
+            @submit="connectServer"
+            @create="connectServer"
+          />
           <button v-else class="button" @click="choosingServer = true">Brancher un serveur</button>
         </div>
       </template>

@@ -7,7 +7,7 @@ demande au premier lancement, puis garde une couleur à l'écran pour rappeler o
 | ----------------------- | ------- | -------------------------------------------------------------- |
 | Sur cet appareil        | violet  | Ici seulement, chiffrées                                       |
 | Dans un fichier chiffré | ambre   | Ici, et dans un fichier sur un disque du réseau ou une clé     |
-| Sur un serveur          | vert    | Ici, et chiffrées sur son propre serveur                       |
+| Sur un serveur          | vert    | Ici, et chiffrées sur le serveur proposé par l'app, ou le sien |
 | Sans chiffrement        | rouge   | Lisibles par qui y a accès, ici, dans un fichier ou un serveur |
 
 On peut changer d'avis dans les réglages, chiffrement compris.
@@ -41,6 +41,9 @@ cd deploy
 cp .env.example .env    # y mettre le domaine
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
+
+L'app propose d'office le serveur installé à la même adresse qu'elle. Avec `INSCRIPTIONS=oui`, toute
+personne peut y créer son coffre chiffré ; sinon, il faut un lien de connexion.
 
 **HTTPS est obligatoire** : sans lui, le navigateur ne donne ni chiffrement, ni installation, ni accès
 aux fichiers.

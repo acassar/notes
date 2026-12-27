@@ -2,9 +2,14 @@
 import { ref } from 'vue'
 import type { ServerSettings } from '@/sync/serverProvider'
 
-const { busy = false } = defineProps<{ action: string; busy?: boolean }>()
+const { busy = false, address = '' } = defineProps<{
+  action: string
+  busy?: boolean
+  /** Adresse déjà connue : il ne manque alors que le jeton. */
+  address?: string
+}>()
 const emit = defineEmits<{ submit: [settings: ServerSettings] }>()
-const url = ref('')
+const url = ref(address)
 const token = ref('')
 
 /** Range le lien de connexion donné par le serveur, « adresse#jeton », dans les deux champs. */

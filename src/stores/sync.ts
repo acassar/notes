@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
@@ -18,6 +18,7 @@ import {
   UnreachableError,
   type SyncProvider,
 } from '@/sync/provider'
+import { connectionLink, isShared, refusePlainOnShared } from '@/sync/homeServer'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
 import { useVaultStore, type TargetFor } from './vault'
@@ -81,6 +82,8 @@ export const useSyncStore = defineStore('sync', () => {
   const kind = ref<StoredTarget['kind'] | null>(null)
   /** Nom du fichier ou adresse du serveur. */
   const place = ref('')
+  /** Sur un serveur ouvert aux inscriptions, tenu par quelqu'un d'autre en général. */
+  const shared = computed(() => kind.value === 'server' && isShared(place.value))
 
   let engine: SyncEngine | null = null
   let provider: SyncProvider | null = null
@@ -156,6 +159,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function connectServer(settings: ServerSettings, established = false, expose = false) {
+    refusePlainOnShared(settings, vault.encrypted)
     detach()
     server = settings
     kind.value = 'server'
@@ -164,6 +168,9 @@ export const useSyncStore = defineStore('sync', () => {
     await run({ full: true, expose })
     return keepIfWorking()
   }
+
+  /** De quoi brancher un autre appareil : à ne montrer ou copier que sur demande. */
+  const link = () => (server ? connectionLink(server) : '')
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
   async function keepIfWorking() {
@@ -283,6 +290,8 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync,
     kind,
     place,
+    shared,
+    link,
     run,
     connectFile,
     connectServer,

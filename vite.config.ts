@@ -77,6 +77,9 @@ export default defineConfig({
       },
     }),
   ],
+  // `pnpm server` à côté de `pnpm dev` : l'app propose ce serveur, comme en ligne.
+  server: { proxy: { '/api': 'http://localhost:8080' } },
+  preview: { proxy: {} },
   // L'app entière est mise en cache à l'installation : la découper n'apporterait rien.
   build: { chunkSizeWarningLimit: 1000 },
   resolve: {

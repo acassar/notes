@@ -27,6 +27,10 @@ services:
       SITE_ADDRESS: ${SITE_ADDRESS}
       HTTPS_PORT: ${HTTPS_PORT:-443}
       MAX_MB: ${MAX_MB:-100}
+      # « oui » : toute personne qui ouvre l'app peut créer son coffre ici.
+      INSCRIPTIONS: ${INSCRIPTIONS:-non}
+      MAX_MB_INSCRIT: ${MAX_MB_INSCRIT:-25}
+      MAX_GO_INSCRITS: ${MAX_GO_INSCRITS:-5}
     volumes:
       - vault_data:/data
 

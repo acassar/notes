@@ -1,15 +1,32 @@
 /** Le serveur de synchro décrit dans docs/protocole-serveur.md. Il range le coffre sans l'ouvrir. */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { etagOf, type VaultStorage } from './storage.ts'
+import type { GuestVaults } from './guests.ts'
+import { clientOf, Limits } from './limits.ts'
+import { etagOf, type VaultStorage, type WriteResult } from './storage.ts'
 
 export const VAULT_PATH = '/api/coffre'
+/** Un coffre par jeton, pour les personnes inscrites. */
+export const GUESTS_PATH = '/api/coffres'
+/** Ce que l'app demande pour savoir si elle a un serveur à proposer. */
+export const ABOUT_PATH = '/api/serveur'
 export const HEALTH_PATH = '/api/sante'
 
 export interface ServerOptions {
   storage: VaultStorage
   token: string
   maxBytes: number
+  /** `open` : toute personne qui ouvre l'app peut y créer son coffre. */
+  guests?: { vaults: GuestVaults; open: boolean }
+}
+
+/** Un coffre précis, une fois le droit d'y accéder vérifié. */
+interface Access {
+  maxBytes: number
+  read(): Promise<Buffer | null>
+  write(bytes: Buffer, expected: string | null): Promise<WriteResult>
+  /** Rend le statut d'un refus. Demandé avant de garder l'envoi en mémoire, puis avec sa taille. */
+  refuse?(expected: string | null, size?: number): number | null
 }
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
@@ -26,14 +43,47 @@ async function readBody(request: IncomingMessage, maxBytes: number) {
   return size > maxBytes ? null : Buffer.concat(chunks)
 }
 
-export function createVaultServer({ storage, token, maxBytes }: ServerOptions) {
+export function createVaultServer({ storage, token, maxBytes, guests }: ServerOptions) {
   // Comparer des empreintes, en temps constant : la durée de réponse ne dit rien du jeton.
   const expectedAuthorization = digest(`Bearer ${token}`)
   const authorized = (request: IncomingMessage) =>
     timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuthorization)
 
+  const limits = new Limits()
+
+  const owner: Access = {
+    maxBytes,
+    read: () => storage.read(),
+    write: (bytes, expected) => storage.write(bytes, expected),
+  }
+
+  /** Rend null si ce jeton n'ouvre rien et ne peut rien créer. */
+  function guest(request: IncomingMessage): Access | null {
+    const { vaults, open } = guests!
+    const id = vaults.idOf(request.headers.authorization?.replace(/^Bearer /, '') ?? '')
+    if (!id || !(open || vaults.has(id))) return null
+    const client = clientOf(request)
+    return {
+      maxBytes: vaults.maxBytes,
+      read: () => vaults.read(id),
+      write: async (bytes, expected) => {
+        const isNew = !vaults.has(id)
+        const result = await vaults.write(id, bytes, expected)
+        if (isNew && result.written) limits.countCreation(client)
+        return result
+      },
+      refuse: (expected, size) => {
+        if (!vaults.has(id)) {
+          if (expected) return 412
+          if (!limits.mayCreate(client)) return 429
+        }
+        return vaults.hasRoom(id, size) ? null : 507
+      },
+    }
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    const answer = (status: number, body?: Buffer) => response.writeHead(status).end(body)
+    const answer = (status: number, body?: Buffer | string) => response.writeHead(status).end(body)
 
     response.setHeader('Cache-Control', 'no-store')
     // L'app peut être ouverte depuis n'importe quelle adresse : c'est le jeton qui protège, et aucun
@@ -48,29 +98,56 @@ export function createVaultServer({ storage, token, maxBytes }: ServerOptions) {
 
     const path = request.url?.split('?')[0]
     if (path === HEALTH_PATH) return answer(204)
-    if (path !== VAULT_PATH) return answer(404)
+    if (path === ABOUT_PATH) {
+      response.setHeader('Content-Type', 'application/json')
+      const open = !!guests?.open && guests.vaults.hasRoom(null, 1)
+      return answer(200, JSON.stringify({ service: 'notes-sync', inscriptions: open }))
+    }
+    const forGuests = !!guests && path === GUESTS_PATH
+    if (path !== VAULT_PATH && !forGuests) return answer(404)
     if (request.method === 'OPTIONS') return answer(204)
-    if (!authorized(request)) return answer(401)
+    if (!forGuests) return authorized(request) ? serve(owner, request, response) : answer(401)
+
+    const client = clientOf(request)
+    if (!limits.enter(client)) return answer(429)
+    try {
+      const access = guest(request)
+      return access ? await serve(access, request, response) : answer(401)
+    } finally {
+      limits.leave(client)
+    }
+  }
+
+  async function serve(vault: Access, request: IncomingMessage, response: ServerResponse) {
+    const answer = (status: number, body?: Buffer) => response.writeHead(status).end(body)
 
     if (request.method === 'GET') {
-      const vault = await storage.read()
-      if (!vault) return answer(404)
-      const etag = etagOf(vault)
+      const content = await vault.read()
+      if (!content) return answer(404)
+      const etag = etagOf(content)
       response.setHeader('ETag', etag)
       if (request.headers['if-none-match'] === etag) return answer(304)
       response.setHeader('Content-Type', 'application/octet-stream')
-      response.setHeader('Content-Length', vault.length)
-      return answer(200, vault)
+      response.setHeader('Content-Length', content.length)
+      return answer(200, content)
     }
 
     if (request.method === 'PUT') {
       const ifMatch = request.headers['if-match']
       // Sans condition, un appareil pourrait en écraser un autre sans le savoir.
       if (!ifMatch && request.headers['if-none-match'] !== '*') return answer(428)
-      const bytes = await readBody(request, maxBytes)
+      const expected = ifMatch ?? null
+      const refused = vault.refuse?.(expected)
+      if (refused) {
+        await readBody(request, 0)
+        return answer(refused)
+      }
+      const bytes = await readBody(request, vault.maxBytes)
       if (!bytes) return answer(413)
       if (!bytes.length) return answer(400)
-      const result = await storage.write(bytes, ifMatch ?? null)
+      const tooMuch = vault.refuse?.(expected, bytes.length)
+      if (tooMuch) return answer(tooMuch)
+      const result = await vault.write(bytes, expected)
       if (!result.written) return answer(412)
       response.setHeader('ETag', result.etag)
       return answer(204)
