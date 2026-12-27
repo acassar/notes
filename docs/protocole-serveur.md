@@ -63,13 +63,15 @@ qu'affiche `server/lien.ts`.
 L'app demande `GET /api/serveur`, sans jeton, à l'adresse où elle est servie. Réponse attendue :
 
 ```json
-{ "service": "notes-sync", "inscriptions": true }
+{ "service": "notes-sync", "inscriptions": true, "complet": false }
 ```
 
 - `inscriptions` vrai : l'app propose d'y créer un coffre à `/api/coffres`. Elle tire au hasard un jeton
   de 64 chiffres hexadécimaux, qui désigne le coffre et y donne accès. Le premier `PUT` le crée ; le
   reste du protocole ne change pas. L'app n'y envoie jamais de notes sans chiffrement.
 - `inscriptions` faux : l'app remplit l'adresse `/api/coffre`, et la personne donne son jeton.
+
+- `complet` vrai : plus de place pour un nouveau coffre, l'app ne le propose pas.
 
 Réponses en plus à `/api/coffres` : `429` (trop de demandes, l'app réessaie) et `507` (plus de place).
 

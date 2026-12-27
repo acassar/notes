@@ -105,6 +105,18 @@ async function copyLink() {
   showToast('Lien copié. Garde-le pour toi.')
 }
 
+const createOnServer = (settings: ServerSettings) =>
+  attempt(async () => {
+    if (await sync.createOnServer(settings)) {
+      choosingServer.value = false
+      showToast(
+        sync.status === 'ok'
+          ? 'Synchro branchée.'
+          : "Le serveur ne répond pas encore. L'app réessaiera toute seule.",
+      )
+    } else problem.value = sync.message
+  })
+
 async function repair() {
   const sure = await confirmAction({
     title: 'Réécrire le coffre distant ?',
@@ -371,7 +383,7 @@ async function erase() {
             :busy
             :encrypted="vault.encrypted"
             @submit="connectServer"
-            @create="connectServer"
+            @create="createOnServer"
           />
           <button v-else class="button" @click="choosingServer = true">Brancher un serveur</button>
         </div>

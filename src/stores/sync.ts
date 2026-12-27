@@ -89,6 +89,8 @@ export const useSyncStore = defineStore('sync', () => {
   let provider: SyncProvider | null = null
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
+  /** Nouveau coffre dont le premier envoi n'est pas confirmé. */
+  let pending = false
   let running: Promise<void> | null = null
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
@@ -107,6 +109,10 @@ export const useSyncStore = defineStore('sync', () => {
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
+        if (pending && engine === current) {
+          pending = false
+          return saveTarget()
+        }
       })
       .catch((error) => {
         const explained = explainSyncError(error)
@@ -130,6 +136,7 @@ export const useSyncStore = defineStore('sync', () => {
     provider = null
     handle = null
     server = null
+    pending = false
     kind.value = null
     place.value = ''
     status.value = 'off'
@@ -144,7 +151,10 @@ export const useSyncStore = defineStore('sync', () => {
       : {
           kind: 'server',
           sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
+          pending,
         }
+
+  const saveTarget = async () => setMeta('target', await currentTarget(vault.local().key))
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
   async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
@@ -169,6 +179,23 @@ export const useSyncStore = defineStore('sync', () => {
     return keepIfWorking()
   }
 
+  /**
+   * Un coffre tout neuf, dont la personne a peut-être déjà noté le lien : si le réseau flanche, on
+   * garde ce lien et on réessaie, au lieu d'en créer un autre plus tard.
+   */
+  async function createOnServer(settings: ServerSettings) {
+    refusePlainOnShared(settings, vault.encrypted)
+    detach()
+    server = settings
+    pending = true
+    kind.value = 'server'
+    place.value = settings.url
+    attach(new ServerProvider(settings), false)
+    await saveTarget()
+    await run({ full: true })
+    return status.value === 'waiting' || keepIfWorking()
+  }
+
   /** De quoi brancher un autre appareil : à ne montrer ou copier que sur demande. */
   const link = () => (server ? connectionLink(server) : '')
 
@@ -176,7 +203,7 @@ export const useSyncStore = defineStore('sync', () => {
   async function keepIfWorking() {
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
-      await setMeta('target', await currentTarget(vault.local().key))
+      await saveTarget()
       return true
     }
     detach()
@@ -246,7 +273,8 @@ export const useSyncStore = defineStore('sync', () => {
       ) as ServerSettings
       server = settings
       place.value = settings.url
-      attach(new ServerProvider(settings), true)
+      pending = target.pending === true
+      attach(new ServerProvider(settings), !pending)
     }
     await run({ full: true })
   }
@@ -295,6 +323,7 @@ export const useSyncStore = defineStore('sync', () => {
     run,
     connectFile,
     connectServer,
+    createOnServer,
     refusedToExpose,
     prepareSwitch,
     switchVault,

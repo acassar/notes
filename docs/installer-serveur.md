@@ -39,7 +39,8 @@ signale le serveur et demande un lien.
 - L'app n'y met que des notes chiffrées. Tu vois la taille des coffres, pas leur contenu.
 - Ton coffre à toi, celui du lien affiché à l'installation, reste à part et ne change pas.
 - Limites, à régler dans `.env` : 25 Mo par coffre (`MAX_MB_INSCRIT`) et 5 Go pour tous, historiques
-  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Une même adresse
+  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Quand la
+  place manque, l'historique est raccourci, mais les coffres existants continuent. Une même adresse
   peut en créer dix par jour. L'historique garde trois versions, puis une par jour sur sept jours.
 - Revenir à `INSCRIPTIONS=non` arrête les créations. Les coffres déjà là continuent de marcher.
 

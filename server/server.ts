@@ -67,12 +67,19 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
       maxBytes: vaults.maxBytes,
       read: () => vaults.read(id),
       write: async (bytes, expected) => {
-        const isNew = !vaults.has(id)
-        const result = await vaults.write(id, bytes, expected)
-        if (isNew && result.written) limits.countCreation(client)
-        return result
+        if (vaults.has(id)) return vaults.write(id, bytes, expected)
+        // Comptée avant d'écrire : des envois simultanés ne passent pas tous sous la limite.
+        limits.countCreation(client)
+        let written = false
+        try {
+          const result = await vaults.write(id, bytes, expected)
+          written = result.written
+          return result
+        } finally {
+          if (!written) limits.uncountCreation(client)
+        }
       },
-      refuse: (expected, size) => {
+      refuse: (expected, size = 1) => {
         if (!vaults.has(id)) {
           if (expected) return 412
           if (!limits.mayCreate(client)) return 429
@@ -100,8 +107,12 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
     if (path === HEALTH_PATH) return answer(204)
     if (path === ABOUT_PATH) {
       response.setHeader('Content-Type', 'application/json')
-      const open = !!guests?.open && guests.vaults.hasRoom(null, 1)
-      return answer(200, JSON.stringify({ service: 'notes-sync', inscriptions: open }))
+      const about = {
+        service: 'notes-sync',
+        inscriptions: !!guests?.open,
+        complet: !!guests && !guests.vaults.hasRoomForNew(),
+      }
+      return answer(200, JSON.stringify(about))
     }
     const forGuests = !!guests && path === GUESTS_PATH
     if (path !== VAULT_PATH && !forGuests) return answer(404)
@@ -110,12 +121,10 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
 
     const client = clientOf(request)
     if (!limits.enter(client)) return answer(429)
-    try {
-      const access = guest(request)
-      return access ? await serve(access, request, response) : answer(401)
-    } finally {
-      limits.leave(client)
-    }
+    // Jusqu'au dernier octet reçu : le coffre reste en mémoire tant que l'appareil le télécharge.
+    response.once('close', () => limits.leave(client))
+    const access = guest(request)
+    return access ? serve(access, request, response) : answer(401)
   }
 
   async function serve(vault: Access, request: IncomingMessage, response: ServerResponse) {
@@ -123,7 +132,8 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
 
     if (request.method === 'GET') {
       const content = await vault.read()
-      if (!content) return answer(404)
+      // Un nouveau coffre serait refusé : le dire avant que la personne ne l'ait préparé.
+      if (!content) return answer(vault.refuse?.(null) ?? 404)
       const etag = etagOf(content)
       response.setHeader('ETag', etag)
       if (request.headers['if-none-match'] === etag) return answer(304)

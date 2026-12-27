@@ -39,7 +39,8 @@ export class VaultStorage {
   private readonly folder: string
   private readonly current: string
   private readonly history: string
-  private readonly kept: typeof KEPT
+  /** Modifiable : un historique plus court quand la place manque. */
+  kept: typeof KEPT
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(folder: string, kept = KEPT) {

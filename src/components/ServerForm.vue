@@ -23,6 +23,14 @@ function splitLink() {
 const onInput = (event: Event) => {
   if ((event as InputEvent).inputType === 'insertFromPaste') splitLink()
 }
+/** Une adresse collée remplace celle déjà remplie, au lieu de s'y ajouter. */
+function onPaste(event: ClipboardEvent) {
+  const pasted = event.clipboardData?.getData('text').trim() ?? ''
+  if (!/^https?:\/\//.test(pasted)) return
+  event.preventDefault()
+  url.value = pasted
+  splitLink()
+}
 
 const submit = () => emit('submit', { url: url.value.trim(), token: token.value.trim() })
 </script>
@@ -43,6 +51,8 @@ const submit = () => emit('submit', { url: url.value.trim(), token: token.value.
       Adresse du coffre sur le serveur
       <input
         v-model="url"
+        @focus="($event.target as HTMLInputElement).select()"
+        @paste="onPaste"
         @input="onInput"
         @change="splitLink"
         type="url"

@@ -178,14 +178,12 @@ describe('coffres des personnes inscrites', () => {
     })
   const signUp = (token: string, body = 'notes', headers = {}) =>
     guest(token, 'PUT', { 'If-None-Match': '*', ...headers }, body)
-  const signupsOpen = async () =>
-    ((await (await fetch(`${origin}/api/serveur`)).json()) as { inscriptions: boolean })
-      .inscriptions
+  const about = async () => (await fetch(`${origin}/api/serveur`)).json()
 
   it('sépare les coffres, et laisse celui du propriétaire intact', async () => {
     await create('propriétaire')
     await restart(true)
-    expect(await signupsOpen()).toBe(true)
+    expect(await about()).toMatchObject({ inscriptions: true, complet: false })
     expect((await guest(ALICE)).status).toBe(404)
     expect((await signUp(ALICE, 'alice')).status).toBe(204)
     expect((await signUp(BOB, 'bob')).status).toBe(204)
@@ -201,7 +199,7 @@ describe('coffres des personnes inscrites', () => {
     await restart(true)
     await signUp(ALICE)
     await restart(false)
-    expect(await signupsOpen()).toBe(false)
+    expect(await about()).toMatchObject({ inscriptions: false })
     expect((await signUp(BOB)).status).toBe(401)
     expect((await guest(BOB)).status).toBe(401)
     const etag = (await guest(ALICE)).headers.get('ETag')!
@@ -230,11 +228,20 @@ describe('coffres des personnes inscrites', () => {
     const etag = (await signUp(ALICE, 'x'.repeat(1000))).headers.get('ETag')!
     expect((await signUp(BOB, 'x'.repeat(1000))).status).toBe(204)
     expect((await signUp('c'.repeat(64))).status).toBe(507)
-    expect(await signupsOpen()).toBe(false)
+    expect(await about()).toMatchObject({ inscriptions: true, complet: true })
+    expect((await guest('c'.repeat(64))).status).toBe(507)
     expect((await guest(ALICE, 'PUT', { 'If-Match': etag }, 'y')).status).toBe(204)
     // La place prise est de nouveau comptée après un redémarrage.
     await restart(true, 3000)
     expect((await signUp('c'.repeat(64))).status).toBe(507)
+    // Plein, un coffre qui ne grossit pas continue, avec un historique réduit.
+    let tag = (await guest(BOB)).headers.get('ETag')!
+    for (const letter of 'abcd') {
+      const sent = await guest(BOB, 'PUT', { 'If-Match': tag }, letter.repeat(1000))
+      expect(sent.status).toBe(204)
+      tag = sent.headers.get('ETag')!
+    }
+    expect((await guest(ALICE, 'PUT', { 'If-Match': '"x"' }, 'x'.repeat(1000))).status).toBe(507)
   })
 
   it('limite les nouveaux coffres par adresse, sans gêner les autres', async () => {
@@ -243,8 +250,39 @@ describe('coffres des personnes inscrites', () => {
     for (let n = 0; n < 10; n++)
       expect((await signUp(token(n), 'x', { 'X-Real-IP': '1.2.3.4' })).status).toBe(204)
     expect((await signUp(ALICE, 'x', { 'X-Real-IP': '1.2.3.4' })).status).toBe(429)
+    // Dit dès la lecture, avant de faire noter un lien.
+    expect((await guest(ALICE, 'GET', { 'X-Real-IP': '1.2.3.4' })).status).toBe(429)
     expect((await guest(token(0), 'GET', { 'X-Real-IP': '1.2.3.4' })).status).toBe(200)
     expect((await signUp(ALICE, 'x', { 'X-Real-IP': '5.6.7.8' })).status).toBe(204)
+  })
+
+  it('ne laisse pas dépasser la limite par des envois simultanés', async () => {
+    await restart(true)
+    const headers = { 'X-Real-IP': '1.2.3.4' }
+    const token = (n: number) => String(n).padStart(64, '0')
+    for (let n = 0; n < 8; n++) await signUp(token(n), 'x', headers)
+    const statuses = await Promise.all(
+      [10, 11, 12, 13, 14].map(async (n) => (await signUp(token(n), 'x', headers)).status),
+    )
+    expect(statuses.filter((status) => status === 204)).toHaveLength(2)
+  })
+
+  it('compte un téléchargement jusqu’au bout', async () => {
+    await restart(true)
+    const vaults = new GuestVaults(folder, { maxBytes: 2 ** 26, totalBytes: 2 ** 30 })
+    await vaults.write(vaults.idOf(ALICE)!, Buffer.alloc(2 ** 25), null)
+    // Six appareils qui commencent à recevoir, puis ne lisent plus.
+    const headers = { Authorization: `Bearer ${ALICE}` }
+    const stuck = await Promise.all(
+      Array.from({ length: 6 }, () => {
+        const download = httpRequest(`${origin}/api/coffres`, { headers, agent: false })
+        download.on('error', () => {}).end()
+        return once(download, 'response').then(() => download)
+      }),
+    )
+    expect((await guest(ALICE)).status).toBe(429)
+    for (const download of stuck) download.destroy()
+    await vi.waitFor(async () => expect((await guest(BOB)).status).toBe(404))
   })
 
   it('compte une adresse IPv6 par bloc /64', () => {

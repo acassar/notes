@@ -3,6 +3,8 @@
 	# X-Forwarded-For.
 	servers {
 		trusted_proxies static private_ranges
+		# Lit cet en-tête depuis la fin : le début est écrit par le visiteur, qui peut mentir.
+		trusted_proxies_strict
 	}
 }
 

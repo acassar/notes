@@ -52,4 +52,9 @@ export class Limits {
   countCreation(client: string) {
     this.created.set(client, (this.created.get(client) ?? 0) + 1)
   }
+
+  /** La création comptée n'a pas abouti. */
+  uncountCreation(client: string) {
+    this.created.set(client, Math.max(0, (this.created.get(client) ?? 0) - 1))
+  }
 }

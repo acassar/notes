@@ -76,8 +76,15 @@ async function connectTarget(established: boolean) {
   const { handle, server } = target
   const connected = handle
     ? await sync.connectFile(handle, established)
-    : !server || (await sync.connectServer(server, established))
-  if (connected) return
+    : !server ||
+      (linkToNote.value
+        ? await sync.createOnServer(server)
+        : await sync.connectServer(server, established))
+  if (connected) {
+    if (sync.status === 'waiting')
+      showToast("Le serveur ne répond pas encore. L'app réessaiera toute seule.")
+    return
+  }
   showToast(
     linkToNote.value
       ? 'Tes notes ne sont pas encore sur le serveur, et le lien noté ne sert à rien. Rebranche-le dans les réglages : tu y trouveras le bon.'

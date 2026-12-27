@@ -84,8 +84,40 @@ test('serveur fermé : l’adresse est déjà remplie, il ne manque que le jeton
   await expect(page.getByLabel('Adresse du coffre sur le serveur')).toHaveValue(
     'http://localhost:4173/api/coffre',
   )
-  await page.getByLabel("Jeton d'accès").fill('jeton')
+  // Le lien collé remplace l'adresse déjà remplie, même curseur au milieu.
+  await page.evaluate(() => navigator.clipboard.writeText('http://localhost:4173/api/coffre#jeton'))
+  await page.getByLabel('Adresse du coffre sur le serveur').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect(page.getByLabel("Jeton d'accès")).toHaveValue('jeton')
   await page.getByRole('button', { name: 'Continuer' }).click()
   await expect(page.getByRole('button', { name: 'Commencer ici' })).toBeVisible()
+  await server.stop()
+})
+
+test('coupure au premier envoi : le lien noté reste le bon', async ({ page }) => {
+  const server = await startServer('jeton', true)
+  await server.serveUnder(page)
+  await page.goto('/')
+  const cut = (url: URL) => url.pathname === '/api/coffres'
+  await page.route(cut, (route) =>
+    route.request().method() === 'PUT' ? route.abort() : route.fallback(),
+  )
+  const link = await signUp(page)
+  await expect(page.getByText("L'app réessaiera toute seule")).toBeVisible()
+
+  // Même après avoir fermé l'app.
+  await page.goto('/')
+  await page.unroute(cut)
+  await page.getByLabel('Phrase secrète').fill(PASSPHRASE)
+  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+  await synced(page)
+  const [url, token] = link.split('#')
+  const status = await page.evaluate(
+    async ([address, secret]) =>
+      (await fetch(address!, { headers: { Authorization: `Bearer ${secret}` } })).status,
+    [url, token],
+  )
+  expect(status).toBe(200)
   await server.stop()
 })

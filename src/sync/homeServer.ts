@@ -9,6 +9,8 @@ const GUESTS_PATH = '/api/coffres'
 export interface HomeServer {
   /** Toute personne peut y créer son coffre. Sinon, il faut le lien de qui l'héberge. */
   open: boolean
+  /** Plus de place pour un nouveau coffre. */
+  full: boolean
   /** Adresse où créer un coffre, ou celle du coffre unique si le serveur est fermé. */
   url: string
 }
@@ -22,10 +24,18 @@ export async function findHomeServer(): Promise<HomeServer | null> {
       signal: AbortSignal.timeout(5000),
     })
     // Un hébergement sans serveur peut répondre par la page de l'app : ce n'est pas du JSON.
-    const about = (await response.json()) as { service?: string; inscriptions?: boolean } | null
+    const about = (await response.json()) as {
+      service?: string
+      inscriptions?: boolean
+      complet?: boolean
+    } | null
     if (!response.ok || about?.service !== 'notes-sync') return null
     const open = about.inscriptions === true
-    return { open, url: location.origin + (open ? GUESTS_PATH : OWNER_PATH) }
+    return {
+      open,
+      full: about.complet === true,
+      url: location.origin + (open ? GUESTS_PATH : OWNER_PATH),
+    }
   } catch {
     return null
   }

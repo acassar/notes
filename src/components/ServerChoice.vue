@@ -24,7 +24,7 @@ onMounted(async () => {
 <template>
   <p v-if="searching" class="hint" role="status">Recherche d'un serveur…</p>
   <div v-else class="servers">
-    <template v-if="home?.open && encrypted">
+    <template v-if="home?.open && !home.full && encrypted">
       <p>
         <strong>{{ host }}</strong> peut garder tes notes. Elles y arrivent chiffrées : la personne
         qui tient ce serveur ne peut pas les lire.
@@ -41,6 +41,10 @@ onMounted(async () => {
       <p v-if="home && !home.open">
         Il y a un serveur ici, sur <strong>{{ host }}</strong>. Pour t'y connecter, demande le lien
         à la personne qui le tient.
+      </p>
+      <p v-else-if="home?.full && encrypted">
+        Le serveur de <strong>{{ host }}</strong> n'a plus de place pour un nouveau coffre. Si tu en
+        as déjà un, ou si tu as ton propre serveur, colle ton lien.
       </p>
       <ServerForm
         :action
