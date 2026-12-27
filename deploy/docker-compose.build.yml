@@ -1,0 +1,11 @@
+# Pour construire depuis les sources au lieu de télécharger les images :
+# docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  web:
+    build:
+      context: ..
+      target: web
+  sync:
+    build:
+      context: ..
+      target: sync

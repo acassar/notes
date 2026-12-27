@@ -1,11 +1,13 @@
 # Protocole du serveur de synchro
 
-Le serveur range un seul bloc d'octets chiffré par coffre, sans rien pouvoir y lire. La fusion des
+Le serveur range un seul bloc d'octets par coffre, sans l'interpréter. Il est
+chiffré, sauf si la personne a choisi de ne pas chiffrer ses notes : le serveur ne peut pas le savoir. La fusion des
 notes se fait dans l'app. Il a donc une seule responsabilité : ne jamais remplacer une version que
 l'appareil n'a pas vue.
 
 L'adresse complète est libre (par exemple `https://notes.exemple.fr/api/coffre`) : c'est celle qu'on
-saisit dans l'app. Un serveur minimal qui marche est dans [`e2e/server.ts`](../e2e/server.ts).
+saisit dans l'app. Le serveur fourni est dans [`server/`](../server), mais tout serveur qui respecte ce
+qui suit convient.
 
 ## Requêtes
 
@@ -31,6 +33,7 @@ Le corps est le bloc (`application/octet-stream`). L'app envoie toujours une con
 - Accepté : `200` ou `204`, avec le nouvel `ETag`.
 - Refusé : `412`, sans rien écrire. L'app relit, fusionne et recommence.
 - Trop gros : `413`.
+- Sans condition : le serveur fourni répond `428`, sans rien écrire.
 
 La vérification et l'écriture doivent être **atomiques** (transaction, ou verrou) : c'est ce qui
 empêche deux appareils de s'écraser. L'ETag doit être fort, par exemple le SHA-256 du bloc entre
@@ -50,9 +53,16 @@ Access-Control-Expose-Headers: ETag
 La requête préliminaire `OPTIONS` arrive sans jeton et doit répondre `204`. Le serveur doit être en
 HTTPS : le navigateur bloque une adresse `http://` appelée depuis une page en HTTPS.
 
+## Lien de connexion
+
+`<adresse complète>#<jeton>`. Collé dans le champ de l'adresse, il remplit aussi le jeton. C'est ce
+qu'affiche `server/lien.ts`.
+
 ## Conseils
 
-- Garder les dernières versions du bloc : c'est une sauvegarde gratuite.
+- Garder les dernières versions du bloc : c'est une sauvegarde gratuite. Mais si la personne chiffre
+  ses notes après coup, les versions d'avant restent lisibles : prévoir un moyen de les effacer. Avec
+  le serveur fourni, voir [« Effacer l'historique »](installer-serveur.md#effacer-lhistorique).
 - Prévoir au moins 50 Mo par requête, les images voyagent dans le coffre.
 - Si le coffre devient trop gros pour être renvoyé en entier, la suite logique est un bloc par note.
   Il suffira d'un autre `SyncProvider` (`src/sync/provider.ts`).

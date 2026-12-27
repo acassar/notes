@@ -416,8 +416,10 @@ export const useVaultStore = defineStore('vault', () => {
   }
 
   async function convert(created: VaultHeader, nextKey: VaultKey, targetFor?: TargetFor) {
+    // Verrouillé pendant l'attente : la mémoire est vide, convertir perdrait les notes.
+    if (!key) throw new Error('Coffre verrouillé')
     const previous = header.value!
-    const previousKey = key!
+    const previousKey = key
     const nextHeader: VaultHeader = {
       ...created,
       replaces: [...(previous.replaces ?? []), previous.vaultId],

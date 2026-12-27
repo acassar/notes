@@ -6,15 +6,40 @@ const { busy = false } = defineProps<{ action: string; busy?: boolean }>()
 const emit = defineEmits<{ submit: [settings: ServerSettings] }>()
 const url = ref('')
 const token = ref('')
+
+/** Range le lien de connexion donné par le serveur, « adresse#jeton », dans les deux champs. */
+function splitLink() {
+  const [address, secret] = url.value.trim().split('#', 2)
+  if (!secret) return
+  url.value = address!
+  token.value = secret
+}
+/** Tout de suite si le lien est collé ; s'il est tapé, seulement une fois le champ quitté. */
+const onInput = (event: Event) => {
+  if ((event as InputEvent).inputType === 'insertFromPaste') splitLink()
+}
+
 const submit = () => emit('submit', { url: url.value.trim(), token: token.value.trim() })
 </script>
 
 <template>
   <form @submit.prevent="submit">
+    <p class="hint">
+      Colle dans l'adresse le lien de connexion affiché par ton serveur : le jeton se remplit tout
+      seul. Pas encore de serveur ?
+      <a
+        href="https://github.com/acassar/notes/blob/main/docs/installer-serveur.md"
+        target="_blank"
+        rel="noreferrer"
+        >Installe le tien</a
+      >.
+    </p>
     <label class="field">
       Adresse du coffre sur le serveur
       <input
         v-model="url"
+        @input="onInput"
+        @change="splitLink"
         type="url"
         required
         placeholder="https://notes.exemple.fr/api/coffre"

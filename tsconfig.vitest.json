@@ -11,6 +11,9 @@
     // Vitest runs in Node.js and exposes a global jsdom instance in the jsdom environment.
     "types": ["node", "vitest/jsdom"],
 
+    // Contrainte du serveur, héritée de tsconfig.node.json : l'app, elle, passe par Vite.
+    "erasableSyntaxOnly": false,
+
     // `vue-tsc --build` produces a .tsbuildinfo file for incremental type-checking.
     // Specified here to keep it out of the root directory.
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo"

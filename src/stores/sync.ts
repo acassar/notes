@@ -38,6 +38,8 @@ export type SyncStatus =
 
 const AFTER_EDIT = 5_000
 const POLL_EVERY = 60_000
+/** Ce qu'on laisse à une synchro en cours pour finir quand la personne verrouille. */
+const BEFORE_LOCK = 2_000
 
 export function explainSyncError(error: unknown): { status: SyncStatus; message: string } {
   if (error instanceof PermissionNeededError)
@@ -85,10 +87,12 @@ export const useSyncStore = defineStore('sync', () => {
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
   let running: Promise<void> | null = null
+  /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
+  let closing = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function run(options: SyncOptions = {}): Promise<void> {
-    if (!engine) return Promise.resolve()
+    if (!engine || closing) return Promise.resolve()
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
     if (running) return running.then(() => run(options))
     clearTimeout(timer)
@@ -195,12 +199,15 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     }
     await prepareSwitch()
+    const current = provider
     engine = null
     try {
       await convert(currentTarget)
     } finally {
-      attach(provider, true)
+      // Verrouillé entre-temps : la synchro reprendra au déverrouillage, avec un nouveau provider.
+      if (provider === current && !closing) attach(current, true)
     }
+    if (!engine) return false
     // L'accord a été donné en confirmant le changement, qui parle de la copie synchronisée.
     await run({ full: true, expose: true })
     return (status.value as SyncStatus) === 'ok'
@@ -249,12 +256,17 @@ export const useSyncStore = defineStore('sync', () => {
   watch(
     () => vault.status,
     (now) => {
+      closing = false
       if (now === 'open') void resume()
       else detach()
     },
   )
   vault.beforeLock.add(async () => {
+    closing = true
+    // Tout est déjà enregistré ici : une synchro abandonnée repartira au déverrouillage.
+    const timeout = setTimeout(() => engine?.cancel(), BEFORE_LOCK)
     await running
+    clearTimeout(timeout)
   })
   setInterval(() => {
     if (document.visibilityState === 'visible' && canRetry()) void run()

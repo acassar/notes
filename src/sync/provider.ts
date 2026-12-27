@@ -20,6 +20,8 @@ export interface SyncProvider {
    * encore). Sinon, lève RemoteChangedError et n'écrit rien.
    */
   write(bytes: Bytes, expected: RemoteVersion | null): Promise<RemoteVersion>
+  /** Abandonne l'échange en cours et refuse les suivants, pour verrouiller sans attendre le réseau. */
+  cancel?(): void
 }
 
 export class RemoteChangedError extends Error {}
