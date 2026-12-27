@@ -1,13 +1,3 @@
-{
-	# Derrière un autre proxy, l'adresse du visiteur est dans X-Forwarded-For. À n'activer que dans ce
-	# cas (TRUSTED_PROXIES=private_ranges) : sinon, un visiteur pourrait se faire passer pour un autre.
-	servers {
-		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
-		# Lit cet en-tête depuis la fin : le début est écrit par le visiteur, qui peut mentir.
-		trusted_proxies_strict
-	}
-}
-
 # SITE_ADDRESS : le domaine (certificat Let's Encrypt automatique), ou « :80 » derrière un autre
 # proxy qui gère déjà HTTPS.
 {$SITE_ADDRESS:localhost} {
@@ -21,10 +11,7 @@
 
 	# Le serveur de synchro. Pas de compression ici : elle affaiblirait l'ETag.
 	handle /api/* {
-		reverse_proxy sync:8080 {
-			# Pour limiter les abus par visiteur.
-			header_up X-Real-IP {client_ip}
-		}
+		reverse_proxy sync:8080
 	}
 
 	handle {

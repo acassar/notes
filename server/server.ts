@@ -1,96 +1,85 @@
 /** Le serveur de synchro décrit dans docs/protocole-serveur.md. Il range le coffre sans l'ouvrir. */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { NoRoomError, type GuestVaults } from './guests.ts'
-import { clientOf, IDLE_TIMEOUT, Limits, timeFor } from './limits.ts'
-import { etagOf, type VaultStorage, type WriteResult } from './storage.ts'
+import type { GuestVaults } from './guests.ts'
+import { etagOf, type VaultStorage } from './storage.ts'
 
 export const VAULT_PATH = '/api/coffre'
-/** Un coffre par jeton, pour les personnes inscrites. */
-export const GUESTS_PATH = '/api/coffres'
-/** Ce que l'app demande pour savoir si elle a un serveur à proposer. */
-export const ABOUT_PATH = '/api/serveur'
+/** Adresse des coffres créés depuis l'app par une version précédente. */
+const FORMER_GUESTS_PATH = '/api/coffres'
 export const HEALTH_PATH = '/api/sante'
 
 export interface ServerOptions {
+  /** Le coffre principal, et son jeton. */
   storage: VaultStorage
   token: string
+  /** Ceux des autres personnes, chacun avec le sien. */
+  guests: GuestVaults
   maxBytes: number
-  /** `open` : toute personne qui ouvre l'app peut y créer son coffre. */
-  guests?: { vaults: GuestVaults; open: boolean }
 }
 
-/** Un coffre précis, une fois le droit d'y accéder vérifié. */
-interface Access {
-  maxBytes: number
-  read(): Promise<Buffer | null>
-  write(bytes: Buffer, expected: string | null): Promise<WriteResult>
-  /** Rend le statut d'un refus. Demandé avant de garder l'envoi en mémoire, puis avec sa taille. */
-  refuse?(expected: string | null, size?: number): number | null
-}
+/** Chaque échange peut garder un coffre entier en mémoire. */
+const TRANSFERS_AT_ONCE = 4
+const TRANSFERS_PER_VAULT = 2
+/** Un appareil parti sans prévenir rend sa place. */
+const IDLE_TIMEOUT = 60_000
 
 const digest = (text: string) => createHash('sha256').update(text).digest()
 
+const tokenOf = (request: IncomingMessage) =>
+  /^Bearer ([0-9a-f]{64})$/.exec(request.headers.authorization ?? '')?.[1]
+
 /** Rend null si le corps dépasse la limite ; on le lit quand même, pour que la réponse arrive. */
 async function readBody(request: IncomingMessage, maxBytes: number) {
+  // Taille annoncée : ranger directement à sa place évite d'avoir deux fois un gros coffre en mémoire.
+  const announced = Number(request.headers['content-length'])
+  const whole = announced <= maxBytes ? Buffer.allocUnsafe(announced) : null
   let chunks: Buffer[] = []
   let size = 0
   for await (const chunk of request as AsyncIterable<Buffer>) {
+    if (whole) chunk.copy(whole, size)
     size += chunk.length
+    if (whole) continue
     if (size <= maxBytes) chunks.push(chunk)
     else chunks = []
   }
+  if (whole) return whole
   return size > maxBytes ? null : Buffer.concat(chunks)
 }
 
-export function createVaultServer({ storage, token, maxBytes, guests }: ServerOptions) {
+export function createVaultServer({ storage, token, guests, maxBytes }: ServerOptions) {
   // Comparer des empreintes, en temps constant : la durée de réponse ne dit rien du jeton.
   const expectedAuthorization = digest(`Bearer ${token}`)
   const authorized = (request: IncomingMessage) =>
     timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuthorization)
 
-  const limits = new Limits(guests?.vaults.maxBytes ?? maxBytes)
+  const transfers = new Map<VaultStorage, number>()
 
-  const owner: Access = {
-    maxBytes,
-    read: () => storage.read(),
-    write: (bytes, expected) => storage.write(bytes, expected),
+  /** Rend faux si trop d'échanges sont en cours : l'appareil réessaiera. */
+  function takePlace(vault: VaultStorage, request: IncomingMessage, response: ServerResponse) {
+    const total = [...transfers.values()].reduce((sum, count) => sum + count, 0)
+    const count = transfers.get(vault) ?? 0
+    if (total >= TRANSFERS_AT_ONCE || count >= TRANSFERS_PER_VAULT) return false
+    transfers.set(vault, count + 1)
+    response.setTimeout(IDLE_TIMEOUT, () => request.destroy())
+    // Jusqu'au dernier octet reçu, et pas seulement jusqu'à la fin de la lecture du disque.
+    response.once('close', () => {
+      const left = transfers.get(vault)! - 1
+      if (left) transfers.set(vault, left)
+      else transfers.delete(vault)
+    })
+    return true
   }
 
-  /** Rend null si ce jeton n'ouvre rien et ne peut rien créer. */
-  function guest(request: IncomingMessage): Access | null {
-    const { vaults, open } = guests!
-    const id = vaults.idOf(request.headers.authorization?.replace(/^Bearer /, '') ?? '')
-    if (!id || !(open || vaults.has(id))) return null
-    const client = clientOf(request)
-    return {
-      maxBytes: vaults.maxBytes,
-      read: () => vaults.read(id),
-      write: async (bytes, expected) => {
-        if (vaults.has(id)) return vaults.write(id, bytes, expected)
-        // Comptée avant d'écrire : des envois simultanés ne passent pas tous sous la limite.
-        limits.countCreation(client)
-        let written = false
-        try {
-          const result = await vaults.write(id, bytes, expected)
-          written = result.written
-          return result
-        } finally {
-          if (!written) limits.uncountCreation(client)
-        }
-      },
-      refuse: (expected, size = 1) => {
-        // Pour un coffre existant, la place se fait au moment d'écrire.
-        if (vaults.has(id)) return null
-        if (expected) return 412
-        if (!limits.mayCreate(client)) return 429
-        return vaults.hasRoomForNew(size) ? null : 507
-      },
-    }
+  /** Le coffre que ce jeton ouvre. */
+  async function vaultFor(request: IncomingMessage) {
+    if (authorized(request)) return storage
+    const guestToken = tokenOf(request)
+    return guestToken ? guests.find(guestToken) : null
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    const answer = (status: number, body?: Buffer | string) => response.writeHead(status).end(body)
+    const answer = (status: number, body?: Buffer) => response.writeHead(status).end(body)
 
     response.setHeader('Cache-Control', 'no-store')
     // L'app peut être ouverte depuis n'importe quelle adresse : c'est le jeton qui protège, et aucun
@@ -105,41 +94,17 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
 
     const path = request.url?.split('?')[0]
     if (path === HEALTH_PATH) return answer(204)
-    if (path === ABOUT_PATH) {
-      response.setHeader('Content-Type', 'application/json')
-      const about = {
-        service: 'notes-sync',
-        inscriptions: !!guests?.open,
-        complet: !!guests && !guests.vaults.hasRoomForNew(),
-      }
-      return answer(200, JSON.stringify(about))
-    }
-    const forGuests = !!guests && path === GUESTS_PATH
-    if (path !== VAULT_PATH && !forGuests) return answer(404)
+    if (path !== VAULT_PATH && path !== FORMER_GUESTS_PATH) return answer(404)
     if (request.method === 'OPTIONS') return answer(204)
-    if (!forGuests) return authorized(request) ? serve(owner, request, response) : answer(401)
-
-    const access = guest(request)
-    if (!access) return answer(401)
-    const client = clientOf(request)
-    if (!limits.enter(client)) return answer(429)
-    // Jusqu'au dernier octet reçu : le coffre reste en mémoire tant que l'appareil le télécharge.
-    const timeout = setTimeout(() => request.destroy(), timeFor(access.maxBytes))
-    response.setTimeout(IDLE_TIMEOUT, () => request.destroy())
-    response.once('close', () => {
-      clearTimeout(timeout)
-      limits.leave(client)
-    })
-    return serve(access, request, response)
-  }
-
-  async function serve(vault: Access, request: IncomingMessage, response: ServerResponse) {
-    const answer = (status: number, body?: Buffer) => response.writeHead(status).end(body)
+    const vault = await vaultFor(request)
+    if (!vault) return answer(401)
+    // Parti pendant la recherche du coffre : « close » est déjà passé, sa place ne serait jamais rendue.
+    if (response.destroyed || request.destroyed) return
+    if (!takePlace(vault, request, response)) return answer(503)
 
     if (request.method === 'GET') {
       const content = await vault.read()
-      // Un nouveau coffre serait refusé : le dire avant que la personne ne l'ait préparé.
-      if (!content) return answer(vault.refuse?.(null) ?? 404)
+      if (!content) return answer(404)
       const etag = etagOf(content)
       response.setHeader('ETag', etag)
       if (request.headers['if-none-match'] === etag) return answer(304)
@@ -152,18 +117,10 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
       const ifMatch = request.headers['if-match']
       // Sans condition, un appareil pourrait en écraser un autre sans le savoir.
       if (!ifMatch && request.headers['if-none-match'] !== '*') return answer(428)
-      const expected = ifMatch ?? null
-      const refused = vault.refuse?.(expected)
-      if (refused) {
-        await readBody(request, 0)
-        return answer(refused)
-      }
-      const bytes = await readBody(request, vault.maxBytes)
+      const bytes = await readBody(request, maxBytes)
       if (!bytes) return answer(413)
       if (!bytes.length) return answer(400)
-      const tooMuch = vault.refuse?.(expected, bytes.length)
-      if (tooMuch) return answer(tooMuch)
-      const result = await vault.write(bytes, expected)
+      const result = await vault.write(bytes, ifMatch ?? null)
       if (!result.written) return answer(412)
       response.setHeader('ETag', result.etag)
       return answer(204)
@@ -179,8 +136,9 @@ export function createVaultServer({ storage, token, maxBytes, guests }: ServerOp
     handle(request, response).catch((error: unknown) => {
       // L'appareil est parti au milieu de l'envoi : rien n'a été écrit, et personne n'écoute plus.
       if (response.destroyed || request.errored) return
-      if (error instanceof NoRoomError) return response.writeHead(507).end()
       console.error(error)
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC' && !response.headersSent)
+        return response.writeHead(507).end()
       if (response.headersSent) response.destroy()
       else response.writeHead(500).end()
     })

@@ -11,7 +11,8 @@ qui suit convient.
 
 ## Requêtes
 
-Toutes portent `Authorization: Bearer <jeton>`. Un jeton inconnu reçoit `401`.
+Toutes portent `Authorization: Bearer <jeton>`. Un jeton inconnu reçoit `401`. Le jeton
+désigne le coffre : une même adresse peut en servir plusieurs, un par jeton.
 
 ### `GET`, lire le coffre
 
@@ -32,7 +33,8 @@ Le corps est le bloc (`application/octet-stream`). L'app envoie toujours une con
 
 - Accepté : `200` ou `204`, avec le nouvel `ETag`.
 - Refusé : `412`, sans rien écrire. L'app relit, fusionne et recommence.
-- Trop gros : `413`.
+- Trop gros : `413`. Plus de place sur le disque : `507`.
+- Trop d'échanges en cours : `503`, l'app réessaie.
 - Sans condition : le serveur fourni répond `428`, sans rien écrire.
 
 La vérification et l'écriture doivent être **atomiques** (transaction, ou verrou) : c'est ce qui
@@ -58,28 +60,11 @@ HTTPS : le navigateur bloque une adresse `http://` appelée depuis une page en H
 `<adresse complète>#<jeton>`. Collé dans le champ de l'adresse, il remplit aussi le jeton. C'est ce
 qu'affiche `server/lien.ts`.
 
-## Serveur proposé par l'app
-
-L'app demande `GET /api/serveur`, sans jeton, à l'adresse où elle est servie. Réponse attendue :
-
-```json
-{ "service": "notes-sync", "inscriptions": true, "complet": false }
-```
-
-- `inscriptions` vrai : l'app propose d'y créer un coffre à `/api/coffres`. Elle tire au hasard un jeton
-  de 64 chiffres hexadécimaux, qui désigne le coffre et y donne accès. Le premier `PUT` le crée ; le
-  reste du protocole ne change pas. L'app n'y envoie jamais de notes sans chiffrement.
-- `inscriptions` faux : l'app remplit l'adresse `/api/coffre`, et la personne donne son jeton.
-
-- `complet` vrai : plus de place pour un nouveau coffre, l'app ne le propose pas.
-
-Réponses en plus à `/api/coffres` : `429` (trop de demandes, l'app réessaie) et `507` (plus de place).
-
 ## Conseils
 
 - Garder les dernières versions du bloc : c'est une sauvegarde gratuite. Mais si la personne chiffre
   ses notes après coup, les versions d'avant restent lisibles : prévoir un moyen de les effacer. Avec
   le serveur fourni, voir [« Effacer l'historique »](installer-serveur.md#effacer-lhistorique).
-- Prévoir au moins 50 Mo par requête, les images voyagent dans le coffre.
+- Prévoir au moins 50 Mo par requête (250 sur le serveur fourni), les images voyagent dans le coffre.
 - Si le coffre devient trop gros pour être renvoyé en entier, la suite logique est un bloc par note.
   Il suffira d'un autre `SyncProvider` (`src/sync/provider.ts`).

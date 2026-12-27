@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
@@ -18,7 +18,6 @@ import {
   UnreachableError,
   type SyncProvider,
 } from '@/sync/provider'
-import { connectionLink, isShared, refusePlainOnShared } from '@/sync/homeServer'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
 import { useVaultStore, type TargetFor } from './vault'
@@ -82,15 +81,11 @@ export const useSyncStore = defineStore('sync', () => {
   const kind = ref<StoredTarget['kind'] | null>(null)
   /** Nom du fichier ou adresse du serveur. */
   const place = ref('')
-  /** Sur un serveur ouvert aux inscriptions, tenu par quelqu'un d'autre en général. */
-  const shared = computed(() => kind.value === 'server' && isShared(place.value))
 
   let engine: SyncEngine | null = null
   let provider: SyncProvider | null = null
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
-  /** Nouveau coffre dont le premier envoi n'est pas confirmé. */
-  const pending = ref(false)
   let running: Promise<void> | null = null
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
@@ -109,10 +104,6 @@ export const useSyncStore = defineStore('sync', () => {
         status.value = 'ok'
         message.value = ''
         lastSync.value = Date.now()
-        if (pending.value && engine === current) {
-          pending.value = false
-          return saveTarget()
-        }
       })
       .catch((error) => {
         const explained = explainSyncError(error)
@@ -136,7 +127,6 @@ export const useSyncStore = defineStore('sync', () => {
     provider = null
     handle = null
     server = null
-    pending.value = false
     kind.value = null
     place.value = ''
     status.value = 'off'
@@ -151,10 +141,7 @@ export const useSyncStore = defineStore('sync', () => {
       : {
           kind: 'server',
           sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
-          pending: pending.value,
         }
-
-  const saveTarget = async () => setMeta('target', await currentTarget(vault.local().key))
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
   async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
@@ -169,7 +156,6 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function connectServer(settings: ServerSettings, established = false, expose = false) {
-    refusePlainOnShared(settings, vault.encrypted)
     detach()
     server = settings
     kind.value = 'server'
@@ -179,31 +165,14 @@ export const useSyncStore = defineStore('sync', () => {
     return keepIfWorking()
   }
 
-  /**
-   * Un coffre tout neuf, dont la personne a peut-être déjà noté le lien : si le réseau flanche, on
-   * garde ce lien et on réessaie, au lieu d'en créer un autre plus tard.
-   */
-  async function createOnServer(settings: ServerSettings) {
-    refusePlainOnShared(settings, vault.encrypted)
-    detach()
-    server = settings
-    pending.value = true
-    kind.value = 'server'
-    place.value = settings.url
-    attach(new ServerProvider(settings), false)
-    await saveTarget()
-    await run({ full: true })
-    return status.value === 'waiting' || keepIfWorking()
-  }
-
-  /** De quoi brancher un autre appareil : à ne montrer ou copier que sur demande. */
-  const link = () => (server ? connectionLink(server) : '')
+  /** De quoi brancher un autre appareil : à ne copier que sur demande. */
+  const link = () => (server ? `${server.url}#${server.token}` : '')
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
   async function keepIfWorking() {
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
-      await saveTarget()
+      await setMeta('target', await currentTarget(vault.local().key))
       return true
     }
     detach()
@@ -273,8 +242,7 @@ export const useSyncStore = defineStore('sync', () => {
       ) as ServerSettings
       server = settings
       place.value = settings.url
-      pending.value = target.pending === true
-      attach(new ServerProvider(settings), !pending.value)
+      attach(new ServerProvider(settings), true)
     }
     await run({ full: true })
   }
@@ -318,13 +286,10 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync,
     kind,
     place,
-    shared,
-    pending,
     link,
     run,
     connectFile,
     connectServer,
-    createOnServer,
     refusedToExpose,
     prepareSwitch,
     switchVault,

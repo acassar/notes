@@ -3,7 +3,8 @@ import { mkdir, open, readdir, readFile, rename, rm, stat, statfs } from 'node:f
 import { dirname, join } from 'node:path'
 
 /** Les toutes dernières versions, puis une par jour : de quoi rattraper une bêtise vue plus tard. */
-const KEPT = { recent: 10, days: 30 }
+const RECENT_VERSIONS = 10
+const DAYS_KEPT = 30
 const VERSIONS_NEVER_SACRIFICED = 3
 
 export const etagOf = (bytes: Buffer) => `"${createHash('sha256').update(bytes).digest('hex')}"`
@@ -21,13 +22,13 @@ const rankOf = (name: string) => Number(name.split('_')[0])
 const dayOf = (name: string) => name.split('_')[1]?.slice(0, 10)
 
 /** Parmi des noms de versions, ceux qu'on peut supprimer. */
-export function outdated(names: string[], { recent, days: daysKept } = KEPT) {
+export function outdated(names: string[]) {
   const newestFirst = names.toSorted().toReversed()
-  const kept = new Set(newestFirst.slice(0, recent))
+  const kept = new Set(newestFirst.slice(0, RECENT_VERSIONS))
   const days = new Set<string | undefined>()
   for (const name of newestFirst) {
     const day = dayOf(name)
-    if (days.has(day) || days.size === daysKept) continue
+    if (days.has(day) || days.size === DAYS_KEPT) continue
     days.add(day)
     kept.add(name)
   }
@@ -39,13 +40,14 @@ export class VaultStorage {
   private readonly folder: string
   private readonly current: string
   private readonly history: string
-  private readonly kept: typeof KEPT
-  /** Place que l'historique peut prendre ; la dernière copie reste toujours. */
-  historyBytes = Infinity
+  private readonly maxHistoryBytes: number
+  /** La dernière copie rangée, pour ne pas avoir à la relire en entier. */
+  private archived: { name: string; etag: string } | null = null
   private queue: Promise<unknown> = Promise.resolve()
 
-  constructor(folder: string, kept = KEPT) {
-    this.kept = kept
+  /** `maxHistoryBytes` : place de toutes les versions passées. La dernière reste toujours. */
+  constructor(folder: string, maxHistoryBytes = Infinity) {
+    this.maxHistoryBytes = maxHistoryBytes
     this.folder = folder
     this.current = join(folder, 'notes.coffre')
     this.history = join(folder, 'historique')
@@ -100,27 +102,36 @@ export class VaultStorage {
 
   private async archive(bytes: Buffer) {
     const latest = (await this.versions()).at(-1)
-    if (latest && bytes.equals(await readFile(join(this.history, latest)))) return
+    const etag = etagOf(bytes)
+    if (latest && etag === (await this.etagOfVersion(latest))) return
     const name = versionName(latest ? rankOf(latest) + 1 : 1, new Date())
     await this.writeMakingRoom(join(this.history, name), bytes)
-    for (const old of outdated(await this.versions(), this.kept)) await rm(join(this.history, old))
-    await this.dropOldest(this.historyBytes)
+    this.archived = { name, etag }
+    for (const old of outdated(await this.versions())) await rm(join(this.history, old))
+    await this.makeHistoryFit()
   }
 
-  /** Raccourcit l'historique, entre deux écritures, pour laisser la place à d'autres coffres. */
-  shorten(maxBytes: number) {
-    const result = this.queue.then(() => this.dropOldest(maxBytes))
-    this.queue = result.catch(() => {})
-    return result
+  private async etagOfVersion(name: string) {
+    if (this.archived?.name === name) return this.archived.etag
+    return etagOf(await readFile(join(this.history, name)))
   }
 
-  private async dropOldest(maxBytes: number) {
-    if (maxBytes === Infinity) return
-    let size = 0
-    for (const [age, name] of (await this.versions()).toReversed().entries()) {
-      const path = join(this.history, name)
-      size += (await stat(path)).size
-      if (age > 0 && size > maxBytes) await rm(path)
+  /** D'abord les versions intermédiaires d'une même journée, puis les jours les plus anciens. */
+  private async makeHistoryFit() {
+    if (this.maxHistoryBytes === Infinity) return
+    const names = await this.versions()
+    const sizes = new Map<string, number>()
+    for (const name of names) sizes.set(name, (await stat(join(this.history, name))).size)
+    let total = [...sizes.values()].reduce((sum, size) => sum + size, 0)
+    const lastOfDay = new Set(new Map(names.map((name) => [dayOf(name), name])).values())
+    const expendable = names.slice(0, -1)
+    for (const name of [
+      ...expendable.filter((name) => !lastOfDay.has(name)),
+      ...expendable.filter((name) => lastOfDay.has(name)),
+    ]) {
+      if (total <= this.maxHistoryBytes) return
+      await rm(join(this.history, name))
+      total -= sizes.get(name)!
     }
   }
 
