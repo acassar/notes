@@ -80,15 +80,17 @@ export const useSyncStore = defineStore('sync', () => {
   const status = ref<SyncStatus>('off')
   const message = ref('')
   const lastSync = ref<number | null>(null)
-  /** Sans synchro réussie, rien ne dit que la copie distante contient quoi que ce soit. */
-  const isUnsent = (id: string) =>
-    lastSync.value === null || vault.replacementUnsent || vault.unsent.has(id)
+  /** Jamais synchronisé, copie distante abîmée ou d'un ancien chiffrement : elle ne garde rien d'ici. */
+  const nothingThere = computed(
+    () => lastSync.value === null || status.value === 'damaged' || vault.replacementUnsent,
+  )
+  const isUnsent = (id: string) => nothingThere.value || vault.unsent.has(id)
   const unsentNotes = computed(() =>
     kind.value ? [...vault.notes, ...vault.trash].filter((note) => isUnsent(note.id)).length : 0,
   )
   /** Des notes, mais aussi un carnet, une suppression ou une nouvelle phrase secrète. */
   const hasUnsent = computed(
-    () => kind.value !== null && (lastSync.value === null || vault.hasUnsent),
+    () => kind.value !== null && (nothingThere.value || vault.hasUnsent),
   )
   const unsentText = computed(() => {
     if (unsentNotes.value) return `${plural(unsentNotes.value, 'note')} à envoyer`
@@ -109,6 +111,8 @@ export const useSyncStore = defineStore('sync', () => {
   /** Nouveau coffre dont le premier envoi n'est pas confirmé. */
   const pending = ref(false)
   let running: Promise<void> | null = null
+  let queued: Promise<void> | null = null
+  let next: SyncOptions = {}
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -116,7 +120,16 @@ export const useSyncStore = defineStore('sync', () => {
   function run(options: SyncOptions = {}): Promise<void> {
     if (!engine || closing) return Promise.resolve()
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
-    if (running) return running.then(() => run(options))
+    // Une seule attend : elle vaut pour toutes les demandes faites entre-temps.
+    if (running) {
+      for (const name of ['full', 'repair', 'expose'] as const) next[name] ||= options[name]
+      return (queued ??= running.then(() => {
+        const wanted = next
+        next = {}
+        queued = null
+        return run(wanted)
+      }))
+    }
     clearTimeout(timer)
     // Serveur éteint : un essai automatique peut durer une minute, « En attente » reste affiché.
     if (status.value !== 'waiting' || options.full) status.value = 'syncing'
@@ -166,6 +179,8 @@ export const useSyncStore = defineStore('sync', () => {
 
   function detach() {
     clearTimeout(timer)
+    // Un accord donné pour cette copie ne vaut pas pour la prochaine.
+    next = {}
     engine = null
     provider = null
     handle = null
@@ -289,9 +304,8 @@ export const useSyncStore = defineStore('sync', () => {
 
   async function disconnect() {
     provider?.cancel?.()
-    // D'abord : une synchro en file ne trouvera plus rien à lancer.
+    // Sans attendre la synchro en cours : son résultat est ignoré, et le disque peut ne pas répondre.
     detach()
-    await running
     await forgetTarget()
   }
 
@@ -363,6 +377,7 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync,
     isUnsent,
     unsentNotes,
+    nothingThere,
     hasUnsent,
     unsentText,
     kind,
