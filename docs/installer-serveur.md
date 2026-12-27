@@ -17,7 +17,7 @@ serveur. L'installation met aussi en place l'app elle-même, à la même adresse
 curl -fsSL https://raw.githubusercontent.com/acassar/notes/main/deploy/install.sh | sh
 ```
 
-Le script demande ton domaine, puis si tu veux ouvrir ton serveur aux autres (voir plus bas), démarre le serveur et affiche ton **lien de connexion**. Tout est
+Le script demande ton domaine, démarre le serveur et affiche ton **lien de connexion**. Tout est
 rangé dans `~/notes-serveur`.
 
 ## Connecter l'app
@@ -28,23 +28,31 @@ le jeton se remplit tout seul. Fais de même, avec le même lien, sur les appare
 Ce lien donne accès au coffre : qui l'a peut le télécharger ou l'écraser. Si le coffre est chiffré,
 il faut encore ta phrase secrète ou ta clé de secours pour lire les notes.
 
-## Ouvrir ton serveur aux autres
+## Ouvrir un coffre à quelqu'un
 
-L'app demande toujours, à sa propre adresse, s'il y a un serveur. Avec `INSCRIPTIONS=oui` dans `.env`,
-elle le propose d'office : toute personne qui ouvre ton app peut y créer son coffre, sans que tu lui
-donnes rien. Elle peut toujours choisir son propre serveur à la place. Par défaut, c'est `non` : l'app
-signale le serveur et demande un lien.
+Ton serveur peut garder les coffres de plusieurs personnes. Toi seul peux en ajouter :
 
-- Chaque personne a son coffre et son lien de connexion, à noter : tu ne peux pas le lui redonner.
-- L'app n'y met que des notes chiffrées. Tu vois la taille des coffres, pas leur contenu.
-- Ton coffre à toi, celui du lien affiché à l'installation, reste à part et ne change pas.
-- Limites, à régler dans `.env` : 25 Mo par coffre (`MAX_MB_INSCRIT`) et 5 Go pour tous, historiques
-  compris (`MAX_GO_INSCRITS`). À 80 %, le serveur ne prend plus de nouveaux coffres. Quand la place manque, les historiques sont raccourcis pour que les coffres existants continuent. Une même adresse
-  peut en créer dix par jour. L'historique garde trois versions, puis une par jour sur sept jours.
-- Revenir à `INSCRIPTIONS=non` arrête les créations. Les coffres déjà là continuent de marcher.
+```bash
+docker compose exec sync node server/coffres.ts ajouter Camille
+```
 
-Après un changement dans `.env` : `docker compose up -d`. Les coffres sont dans `/data/coffres`, un
-dossier par personne.
+La commande affiche un lien de connexion à lui envoyer par un moyen sûr. Il n'est montré qu'une fois.
+Elle le colle dans son app, « Sur un serveur », puis choisit sa propre phrase secrète.
+
+- Chaque coffre est séparé. Ne donne pas ton propre lien : il ouvre ton coffre.
+- Si ses notes sont chiffrées, tu ne peux pas les lire. Tu vois seulement leur taille. Si elle a choisi
+  de ne pas les chiffrer, tu peux les lire.
+- Une fois connectée, elle retrouve son lien dans ses réglages, pour ses autres appareils.
+- Les limites de place valent pour chaque coffre, voir ci-dessous.
+
+Pour voir les coffres ouverts, avec leur dossier :
+
+```bash
+docker compose exec sync node server/coffres.ts liste
+```
+
+Pour en retirer un, avec ses notes et son historique, supprime le dossier indiqué. C'est définitif, et
+son lien cesse aussitôt de marcher : `docker compose exec sync rm -r /data/<dossier>`.
 
 ## Ensuite
 
@@ -58,10 +66,26 @@ Ces commandes se lancent depuis `~/notes-serveur`.
 | Voir ce qui ne va pas  | `docker compose logs`                                                         |
 | Récupérer l'historique | `docker compose cp sync:/data/historique ./historique`                        |
 
+## Régler la place
+
+Dans `.env`, puis `docker compose up -d` :
+
+| Réglage             | Par défaut | Pour chaque coffre                                         |
+| ------------------- | ---------- | ---------------------------------------------------------- |
+| `MAX_MB`            | 250        | Sa taille : des milliers de notes et environ 800 images    |
+| `MAX_HISTORIQUE_MB` | 2000       | Ses anciennes versions ; les plus vieilles partent d'abord |
+
+Un coffre plein occupe donc au plus 2,3 Go sur le disque : prévois-les pour chaque personne, car un
+disque plein bloque la synchro de tous. Tout le coffre voyage à chaque synchro : près
+de 250 Mo, elle prend plusieurs minutes sur une connexion moyenne et peut être pénible sur un téléphone.
+Le serveur a alors besoin d'environ 600 Mo de mémoire par envoi. Il traite quatre demandes à la fois au
+plus, deux par coffre ; les autres réessaient. Au-delà de 350 Mo, l'app ne saurait
+plus ouvrir le coffre : le serveur ne va pas plus haut.
+
 ## Retrouver une note perdue
 
 L'historique contient les dix dernières versions du coffre, puis la dernière de chaque jour sur trente
-jours. Importer une ancienne version dans tes notes actuelles ne ramène pas ce que tu as modifié ou
+jours, dans la limite de `MAX_HISTORIQUE_MB`. Importer une ancienne version dans tes notes actuelles ne ramène pas ce que tu as modifié ou
 supprimé depuis : la fusion garde toujours le plus récent. Pour revenir en arrière :
 
 1. Récupère l'historique avec la commande ci-dessus, et choisis un fichier `.coffre` d'avant l'erreur.
@@ -70,8 +94,8 @@ supprimé depuis : la fusion garde toujours le plus récent. Pour revenir en arr
 3. Copie le texte voulu, ou exporte tout en Markdown dans Réglages.
 4. Dans ton app habituelle, colle le texte ou importe les fichiers Markdown (les images ne suivent pas).
 
-L'historique vit sur la même machine que le coffre : copie-le ailleurs de temps en temps. Il peut
-occuper jusqu'à quarante fois la taille du coffre.
+L'historique vit sur la même machine que le coffre : copie-le ailleurs de temps en temps. Sa
+place se règle avec `MAX_HISTORIQUE_MB`.
 
 ## Effacer l'historique
 
@@ -86,13 +110,8 @@ Une fois la synchro à jour sur tous tes appareils, efface-les :
 docker compose exec sync sh -c 'rm -f /data/historique/*'
 ```
 
-Pour une personne inscrite, son dossier porte l'empreinte de son jeton, la partie de son lien après `#`.
-Elle peut la calculer elle-même et ne te donner que le résultat :
-
-```bash
-printf %s 'le-jeton' | sha256sum
-docker compose exec sync sh -c 'rm -f /data/coffres/<empreinte>/historique/*'
-```
+Pour le coffre de quelqu'un d'autre, c'est `/data/<dossier>/historique/*`, avec le dossier donné
+par `liste`.
 
 Pense aussi aux copies que tu as faites ailleurs. Changer de phrase ne change pas la clé du coffre : si
 quelqu'un a déjà pu copier une ancienne version et connaît l'ancienne phrase, il peut aussi lire la
@@ -104,13 +123,7 @@ suite. Dans ce cas, crée un nouveau coffre et importes-y tes notes en Markdown.
 - **Tu as déjà un proxy qui gère HTTPS.** Dans `.env`, mets `SITE_ADDRESS=:80` et `HTTP_PORT=8080`
   (et `HTTPS_PORT=8443` si le 443 est pris), puis `docker compose up -d`. Dirige ton domaine vers le
   port 8080. Dans le lien, remplace `<ton domaine>` par le tien.
-  Avec nginx, ajoute `client_max_body_size 100m;` (1 Mo par défaut, trop peu pour un coffre) et
+  Avec nginx, ajoute `client_max_body_size 350m;` (1 Mo par défaut, trop peu pour un coffre) et
   `gzip off;` pour `/api/`. Quel que soit le proxy, ne compresse pas `/api/` : la synchro échouerait.
-  Si ton serveur est ouvert aux autres, ce proxy doit transmettre l'adresse des visiteurs (nginx :
-  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`), et `.env` contenir
-  `TRUSTED_PROXIES=private_ranges` (le script l'ajoute avec `:80`). Sinon, tous les visiteurs
-  partagent les mêmes limites. C'est aussi le cas des visiteurs en IPv6 si Docker n'est pas réglé
-  pour l'IPv6.
-- **Beaucoup d'images.** Un coffre peut faire 100 Mo. `MAX_MB=200` dans `.env` double la limite.
 - **Sans script.** Télécharge [`docker-compose.yml`](../deploy/docker-compose.yml), écris
   `SITE_ADDRESS=notes.exemple.fr` dans un fichier `.env` à côté, puis `docker compose up -d`.

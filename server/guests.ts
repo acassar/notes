@@ -1,173 +1,100 @@
 /**
- * Les coffres des personnes inscrites : chacune a le sien, dans `coffres/<empreinte de son jeton>`.
- * Le jeton est tiré au hasard par l'app et n'est jamais écrit ici.
+ * Les coffres que la personne qui héberge ouvre à d'autres : un dossier par coffre, dans
+ * `coffres/<empreinte de son jeton>`. L'existence du dossier vaut autorisation ; le supprimer la
+ * retire. Le jeton lui-même n'est jamais écrit.
  */
-import { createHash } from 'node:crypto'
-import { mkdir, readdir, stat } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { etagOf, VaultStorage, type WriteResult } from './storage.ts'
+import { VaultStorage } from './storage.ts'
 
-export interface GuestLimits {
-  /** Taille d'un coffre. */
-  maxBytes: number
-  /** Place de tous les coffres ensemble, historiques compris. */
-  totalBytes: number
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
+const idOf = (token: string) => createHash('sha256').update(token).digest('hex')
+
+export interface GuestVault {
+  name: string
+  folder: string
+  /** Null tant que rien n'y a été envoyé. */
+  saved: { bytes: number; at: Date } | null
 }
-
-/** Un historique plus court que celui du propriétaire : à 25 Mo le coffre, il prendrait un gigaoctet. */
-const KEPT = { recent: 3, days: 7 }
-/** Place maximale de l'historique d'un coffre, en nombre de coffres pleins. */
-const FULL_VAULTS_IN_HISTORY = 3
-/** Au-delà, plus de nouveaux coffres : le reste est réservé à ceux qui existent. */
-const SHARE_FOR_NEWCOMERS = 0.8
-
-async function folderSize(folder: string) {
-  const entries = await readdir(folder, { withFileTypes: true, recursive: true }).catch(() => [])
-  const sizes = entries
-    .filter((entry) => entry.isFile())
-    // Un fichier peut disparaître entre-temps, si un autre envoi range l'historique.
-    .map((entry) =>
-      stat(join(entry.parentPath, entry.name)).then(
-        (s) => s.size,
-        () => 0,
-      ),
-    )
-  return (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0)
-}
-
-export class NoRoomError extends Error {}
 
 export class GuestVaults {
-  readonly maxBytes: number
-  private readonly totalBytes: number
   private readonly folder: string
-  private readonly sizes = new Map<string, number>()
-  /** Octets des envois acceptés mais pas encore mesurés. */
-  private pending = 0
+  private readonly maxHistoryBytes?: number
   /** Un seul rangement par coffre : c'est lui qui fait passer les écritures une par une. */
-  private readonly writers = new Map<string, { storage: VaultStorage; ready: Promise<void> }>()
+  private readonly opened = new Map<string, Promise<VaultStorage>>()
 
-  constructor(folder: string, { maxBytes, totalBytes }: GuestLimits) {
+  constructor(folder: string, maxHistoryBytes?: number) {
+    this.maxHistoryBytes = maxHistoryBytes
     this.folder = join(folder, 'coffres')
-    this.maxBytes = maxBytes
-    this.totalBytes = totalBytes
   }
 
-  /** À appeler au démarrage : mesure la place déjà prise. */
-  async prepare() {
-    await mkdir(this.folder, { recursive: true })
-    for (const id of await readdir(this.folder)) await this.measure(id)
-  }
-
-  /** Rend null si le jeton n'a pas la forme de ceux de l'app : un jeton choisi à la main se devine. */
-  idOf(token: string) {
-    return /^[0-9a-f]{64}$/.test(token) ? createHash('sha256').update(token).digest('hex') : null
-  }
-
-  has(id: string) {
-    return this.sizes.has(id)
-  }
-
-  private used() {
-    return [...this.sizes.values()].reduce((sum, size) => sum + size, this.pending)
-  }
-
-  hasRoomForNew(bytes = 1) {
-    // Deux fois : le coffre, et sa copie dans l'historique.
-    return this.used() + 2 * bytes <= this.totalBytes * SHARE_FOR_NEWCOMERS
-  }
-
-  read(id: string) {
-    return this.storageOf(id).read()
-  }
-
-  async write(id: string, bytes: Buffer, expected: string | null): Promise<WriteResult> {
-    const needed = 2 * bytes.length
-    const others = () => this.used() - (this.sizes.get(id) ?? 0) - needed
-    this.pending += needed
+  /** Relu à chaque demande : un coffre ajouté ou retiré l'est tout de suite, sans redémarrer. */
+  async find(token: string): Promise<VaultStorage | null> {
+    const id = idOf(token)
+    const path = join(this.folder, id)
     try {
-      const missing = () => others() + needed - this.totalBytes
-      // Avant de conclure, tout remesurer : on a pu faire de la place à la main.
-      if (missing() > 0) for (const other of this.sizes.keys()) await this.measure(other)
-      if (missing() > 0) {
-        // Un envoi périmé ne doit rien coûter aux autres.
-        const current = await this.read(id)
-        if ((current ? etagOf(current) : null) !== expected) return { written: false }
-        const freed = await this.freeFromOthers(id, missing())
-        // Un coffre qui ne grossit pas passe toujours, en raccourcissant son propre historique.
-        if (!freed && needed > (this.sizes.get(id) ?? 0)) throw new NoRoomError()
-      }
-      const { storage } = await this.writerOf(id)
-      storage.historyBytes = Math.min(
-        FULL_VAULTS_IN_HISTORY * this.maxBytes,
-        this.totalBytes - others() - bytes.length,
-      )
-      try {
-        return await storage.write(bytes, expected)
-      } finally {
-        await this.measure(id)
-      }
-    } finally {
-      this.pending -= needed
-    }
-  }
-
-  /**
-   * Les notes de chacun passent avant les vieilles versions des autres. Rend faux, sans rien
-   * supprimer, si ça ne suffirait pas.
-   */
-  private async freeFromOthers(id: string, missing: number) {
-    const others = await Promise.all(
-      [...this.sizes]
-        .filter(([other]) => other !== id)
-        .map(async ([other, size]) => {
-          // Restent le coffre et sa dernière copie.
-          const file = await stat(join(this.folder, other, 'notes.coffre')).catch(() => null)
-          return { other, spare: file ? size - 2 * file.size : 0 }
-        }),
-    )
-    const useful = others.filter(({ spare }) => spare > 0).toSorted((a, b) => b.spare - a.spare)
-    if (useful.reduce((sum, { spare }) => sum + spare, 0) < missing) return false
-    for (const { other, spare } of useful) {
-      try {
-        await (await this.writerOf(other)).storage.shorten(0)
-      } catch (error) {
-        // Un dossier abîmé ou supprimé à la main ne doit pas bloquer tout le monde.
-        console.error(`Historique de ${other} non raccourci :`, error)
-        continue
-      } finally {
-        await this.measure(other)
-      }
-      missing -= spare
-      if (missing <= 0) return true
-    }
-    return false
-  }
-
-  private async writerOf(id: string) {
-    let writer = this.writers.get(id)
-    if (!writer) {
-      const storage = this.storageOf(id)
-      writer = { storage, ready: storage.prepare() }
-      this.writers.set(id, writer)
-    }
-    try {
-      await writer.ready
+      await stat(path)
     } catch (error) {
-      // Disque plein, par exemple : le prochain envoi doit pouvoir réessayer.
-      this.writers.delete(id)
+      if (!isMissing(error)) throw error
+      this.opened.delete(id)
+      return null
+    }
+    let storage = this.opened.get(id)
+    if (!storage) {
+      storage = this.open(path)
+      this.opened.set(id, storage)
+      // Disque en panne, par exemple : la prochaine demande doit pouvoir réessayer.
+      storage.catch(() => this.opened.delete(id))
+    }
+    return storage
+  }
+
+  private async open(path: string) {
+    const storage = new VaultStorage(path, this.maxHistoryBytes)
+    await storage.prepare()
+    return storage
+  }
+
+  /** Rend le jeton du nouveau coffre, qu'on ne pourra pas relire ensuite. */
+  async add(name: string) {
+    const names = (await this.list()).map((vault) => vault.name.toLowerCase())
+    if (names.includes(name.toLowerCase())) throw new Error(`Il y a déjà un coffre « ${name} ».`)
+    const token = randomBytes(32).toString('hex')
+    const path = join(this.folder, idOf(token))
+    // Préparé à côté puis renommé : une coupure ne laisse pas un coffre ouvert et sans nom.
+    const temporary = `${path}.tmp`
+    try {
+      await mkdir(temporary, { recursive: true })
+      await writeFile(join(temporary, 'nom'), `${name}\n`, { flush: true })
+      await rename(temporary, path)
+    } catch (error) {
+      await rm(temporary, { recursive: true, force: true })
       throw error
     }
-    return writer
+    return token
   }
 
-  private storageOf(id: string) {
-    return new VaultStorage(join(this.folder, id), KEPT)
-  }
-
-  private async measure(id: string) {
-    const size = await folderSize(join(this.folder, id))
-    if (size) this.sizes.set(id, size)
-    else this.sizes.delete(id)
+  async list(): Promise<GuestVault[]> {
+    const ids = await readdir(this.folder).catch((error) => {
+      if (isMissing(error)) return []
+      throw error
+    })
+    const vaults = ids
+      .filter((id) => /^[0-9a-f]{64}$/.test(id))
+      .map(async (id) => {
+        const path = join(this.folder, id)
+        const [name, file] = await Promise.all([
+          // Les coffres créés depuis l'app par une version précédente n'ont pas de nom.
+          readFile(join(path, 'nom'), 'utf8').catch(() => ''),
+          stat(join(path, 'notes.coffre')).catch(() => null),
+        ])
+        return {
+          name: name.trim() || '(sans nom)',
+          folder: `coffres/${id}`,
+          saved: file && { bytes: file.size, at: file.mtime },
+        }
+      })
+    return (await Promise.all(vaults)).toSorted((a, b) => a.name.localeCompare(b.name, 'fr'))
   }
 }

@@ -4,6 +4,7 @@ import {
   createVault,
   editorText,
   fakeFilePicker,
+  finishCreation,
   noteLink,
   PASSPHRASE,
   readFile,
@@ -200,4 +201,30 @@ test('sauvegarde : le coffre exporté se réimporte dans un autre', async ({ pag
   await expect(other.getByText('Notes ajoutées ou mises à jour : 1.')).toBeVisible()
   await other.getByRole('link', { name: 'Retour aux notes' }).click()
   await expect(noteLink(other, 'Archivée')).toBeVisible()
+})
+
+test('un autre coffre sur le même serveur, et son lien copié pour le prochain appareil', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const server = await startServer(TOKEN)
+  const link = `${server.url}#${await server.addVault('Camille')}`
+  await page.goto('/')
+  await choosePlace(page, 'Sur un serveur')
+  await page.getByLabel('Adresse du coffre sur le serveur').fill(link)
+  await page.getByLabel("Jeton d'accès").focus()
+  await page.getByRole('button', { name: 'Continuer' }).click()
+  await page.getByRole('button', { name: 'Commencer ici' }).click()
+  await finishCreation(page)
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
+  expect(await server.content()).toBeNull()
+
+  await settings(page)
+  await page.getByRole('button', { name: 'Copier le lien de connexion' }).click()
+  await expect(page.getByText('Lien copié.')).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link)
+  await page.getByRole('button', { name: 'Débrancher' }).click()
+  await expect(page.getByText('il te faudra ton lien de connexion')).toBeVisible()
+  await server.stop()
 })

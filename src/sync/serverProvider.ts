@@ -60,9 +60,9 @@ export class ServerProvider implements SyncProvider {
     }
     if (response.status === 401 || response.status === 403)
       throw new ProviderError('Le serveur refuse le jeton.')
-    if (response.status === 429)
-      throw new UnreachableError('Le serveur demande de patienter avant de réessayer.')
-    if (response.status === 507) throw new ProviderError("Le serveur n'a plus de place.")
+    if (response.status === 503)
+      throw new UnreachableError('Le serveur est occupé. Nouvel essai dans un instant.')
+    if (response.status === 507) throw new UnreachableError("Le serveur n'a plus de place.")
     if (response.status >= 500) throw new UnreachableError(`Serveur en panne (${response.status}).`)
     return { response, bytes }
   }

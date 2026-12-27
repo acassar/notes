@@ -11,33 +11,32 @@ function stop(message: string): never {
 const { DATA_DIR = './data' } = process.env
 const port = Number(process.env.PORT || 8080)
 const MEGABYTE = 1024 * 1024
+/** L'app ouvre le coffre dans une seule chaîne de texte : plus gros, aucun navigateur n'y arrive. */
+const LARGEST_VAULT = 350
 
-function positive(name: string, byDefault: number) {
+function megabytes(name: string, byDefault: number) {
   const value = Number(process.env[name] || byDefault)
   if (!(value > 0)) stop(`${name} doit être un nombre positif.`)
   return value
 }
-const maxBytes = positive('MAX_MB', 100) * MEGABYTE
-const signups = process.env.INSCRIPTIONS || 'non'
-// Une faute de frappe ne doit ni ouvrir le serveur, ni le laisser fermé sans le dire.
-if (signups !== 'oui' && signups !== 'non') stop('INSCRIPTIONS doit valoir « oui » ou « non ».')
+let maxMegabytes = megabytes('MAX_MB', 250)
+if (maxMegabytes > LARGEST_VAULT) {
+  console.error(`MAX_MB ramené à ${LARGEST_VAULT} : l'app ne sait pas ouvrir un coffre plus gros.`)
+  maxMegabytes = LARGEST_VAULT
+}
+const maxHistoryBytes = megabytes('MAX_HISTORIQUE_MB', 2000) * MEGABYTE
 
-const storage = new VaultStorage(DATA_DIR)
-const vaults = new GuestVaults(DATA_DIR, {
-  maxBytes: positive('MAX_MB_INSCRIT', 25) * MEGABYTE,
-  totalBytes: positive('MAX_GO_INSCRITS', 5) * 1024 * MEGABYTE,
-})
+const storage = new VaultStorage(DATA_DIR, maxHistoryBytes)
 const token = await storage
   .prepare()
-  .then(() => vaults.prepare())
   .then(() => loadToken(DATA_DIR))
   .catch((error: Error) => stop(`Dossier ${DATA_DIR} inutilisable : ${error.message}`))
 
 const server = createVaultServer({
   storage,
   token,
-  maxBytes,
-  guests: { vaults, open: signups === 'oui' },
+  guests: new GuestVaults(DATA_DIR, maxHistoryBytes),
+  maxBytes: maxMegabytes * MEGABYTE,
 })
 server.listen(port, () => console.log(`Serveur de synchro prêt : port ${port}, ${VAULT_PATH}`))
 

@@ -2,14 +2,9 @@
 import { ref } from 'vue'
 import type { ServerSettings } from '@/sync/serverProvider'
 
-const { busy = false, address = '' } = defineProps<{
-  action: string
-  busy?: boolean
-  /** Adresse déjà connue : il ne manque alors que le jeton. */
-  address?: string
-}>()
+const { busy = false } = defineProps<{ action: string; busy?: boolean }>()
 const emit = defineEmits<{ submit: [settings: ServerSettings] }>()
-const url = ref(address)
+const url = ref('')
 const token = ref('')
 
 /** Range le lien de connexion donné par le serveur, « adresse#jeton », dans les deux champs. */
@@ -23,7 +18,7 @@ function splitLink() {
 const onInput = (event: Event) => {
   if ((event as InputEvent).inputType === 'insertFromPaste') splitLink()
 }
-/** Une adresse collée remplace celle déjà remplie, au lieu de s'y ajouter. */
+/** Une adresse collée remplace celle déjà saisie, au lieu de s'y ajouter. */
 function onPaste(event: ClipboardEvent) {
   const pasted = event.clipboardData?.getData('text').trim() ?? ''
   if (!/^https?:\/\//.test(pasted)) return
@@ -38,8 +33,8 @@ const submit = () => emit('submit', { url: url.value.trim(), token: token.value.
 <template>
   <form @submit.prevent="submit">
     <p class="hint">
-      Colle dans l'adresse le lien de connexion affiché par ton serveur : le jeton se remplit tout
-      seul. Pas encore de serveur ?
+      Colle dans l'adresse le lien de connexion affiché par ton serveur, ou envoyé par la personne
+      qui le tient : le jeton se remplit tout seul. Pas encore de serveur ?
       <a
         href="https://github.com/acassar/notes/blob/main/docs/installer-serveur.md"
         target="_blank"

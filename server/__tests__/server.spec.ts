@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
@@ -8,9 +9,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GuestVaults } from '../guests.ts'
-import { networkOf } from '../limits.ts'
 import { createVaultServer } from '../server.ts'
-import { etagOf, outdated, VaultStorage } from '../storage.ts'
+import { outdated, VaultStorage } from '../storage.ts'
 import { loadToken } from '../token.ts'
 
 /** De quoi simuler un disque plein. */
@@ -44,7 +44,12 @@ beforeEach(async () => {
   folder = await mkdtemp(join(tmpdir(), 'coffre-'))
   const storage = new VaultStorage(folder)
   await storage.prepare()
-  server = createVaultServer({ storage, token: TOKEN, maxBytes: MAX_BYTES })
+  server = createVaultServer({
+    storage,
+    token: TOKEN,
+    guests: new GuestVaults(folder),
+    maxBytes: MAX_BYTES,
+  })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -106,7 +111,8 @@ describe('serveur de synchro', () => {
     )
     const accepted = results.filter(({ status }) => status === 204)
     expect(accepted).toHaveLength(1)
-    expect(results.filter(({ status }) => status === 412)).toHaveLength(9)
+    // Les autres : trop tard, ou serveur occupé.
+    expect(results.every(({ status }) => [204, 412, 503].includes(status))).toBe(true)
     expect(await (await call('GET')).text()).toBe(`envoi ${accepted[0]!.index}`)
   })
 
@@ -147,208 +153,90 @@ describe('serveur de synchro', () => {
   })
 })
 
-describe('coffres des personnes inscrites', () => {
-  const ALICE = 'a'.repeat(64)
-  const BOB = 'b'.repeat(64)
+describe('coffres ouverts à d’autres', () => {
+  const as = (token: string) => ({ Authorization: `Bearer ${token}` })
+  const send = (token: string, body: string) =>
+    call('PUT', { ...as(token), 'If-None-Match': '*' }, body)
 
-  const restart = async (open: boolean, totalBytes = 100_000) => {
-    await new Promise((resolve) => server.close(resolve))
-    const storage = new VaultStorage(folder)
-    const vaults = new GuestVaults(folder, { maxBytes: MAX_BYTES, totalBytes })
-    await vaults.prepare()
-    server = createVaultServer({
-      storage,
-      token: TOKEN,
-      maxBytes: MAX_BYTES,
-      guests: { vaults, open },
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  }
-  const guest = (
-    token: string,
-    method = 'GET',
-    headers: Record<string, string> = {},
-    body?: string,
-  ) =>
-    fetch(`${origin}/api/coffres`, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, ...headers },
-      body,
-    })
-  const signUp = (token: string, body = 'notes', headers = {}) =>
-    guest(token, 'PUT', { 'If-None-Match': '*', ...headers }, body)
-  const about = async () => (await fetch(`${origin}/api/serveur`)).json()
-
-  it('sépare les coffres, et laisse celui du propriétaire intact', async () => {
-    await create('propriétaire')
-    await restart(true)
-    expect(await about()).toMatchObject({ inscriptions: true, complet: false })
-    expect((await guest(ALICE)).status).toBe(404)
-    expect((await signUp(ALICE, 'alice')).status).toBe(204)
-    expect((await signUp(BOB, 'bob')).status).toBe(204)
-    expect((await signUp(ALICE, 'intrus')).status).toBe(412)
-    expect(await (await guest(ALICE)).text()).toBe('alice')
-    expect(await (await guest(BOB)).text()).toBe('bob')
-    expect(await (await call('GET')).text()).toBe('propriétaire')
-    // Le jeton n'est écrit nulle part, pas même en nom de dossier.
-    expect(await readdir(join(folder, 'coffres'))).not.toContain(ALICE)
+  it('sépare les coffres, sans redémarrer le serveur', async () => {
+    await create('principal')
+    const guests = new GuestVaults(folder)
+    const camille = await guests.add('Camille')
+    const paul = await guests.add('Paul')
+    expect((await call('GET', as(camille))).status).toBe(404)
+    expect((await send(camille, 'notes de Camille')).status).toBe(204)
+    expect((await send(paul, 'notes de Paul')).status).toBe(204)
+    expect((await send(camille, 'encore')).status).toBe(412)
+    expect(await (await call('GET', as(camille))).text()).toBe('notes de Camille')
+    expect(await (await call('GET', as(paul))).text()).toBe('notes de Paul')
+    expect(await (await call('GET')).text()).toBe('principal')
   })
 
-  it('fermé, ne crée rien, mais garde les coffres déjà là', async () => {
-    await restart(true)
-    await signUp(ALICE)
-    await restart(false)
-    expect(await about()).toMatchObject({ inscriptions: false })
-    expect((await signUp(BOB)).status).toBe(401)
-    expect((await guest(BOB)).status).toBe(401)
-    const etag = (await guest(ALICE)).headers.get('ETag')!
-    expect((await guest(ALICE, 'PUT', { 'If-Match': etag }, 'suite')).status).toBe(204)
-  })
-
-  it('refuse un jeton choisi à la main, et celui du propriétaire', async () => {
-    await restart(true)
-    for (const token of ['', 'secret', TOKEN, `${ALICE}/..`])
-      expect((await signUp(token)).status).toBe(401)
-    expect((await signUp(ALICE, 'x'.repeat(MAX_BYTES + 1))).status).toBe(413)
-    expect((await guest(ALICE, 'PUT', { 'If-Match': '"x"' }, 'x')).status).toBe(412)
-    expect(await readdir(join(folder, 'coffres'))).toEqual([])
-  })
-
-  it('n’accepte qu’un seul de plusieurs envois simultanés', async () => {
-    await restart(true)
+  it('n’accepte qu’un seul de plusieurs premiers envois simultanés', async () => {
+    const token = await new GuestVaults(folder).add('Camille')
     const statuses = await Promise.all(
-      Array.from({ length: 3 }, async (_, n) => (await signUp(ALICE, `envoi ${n}`)).status),
+      Array.from({ length: 2 }, async (_, n) => (await send(token, `envoi ${n}`)).status),
     )
-    expect(statuses.toSorted()).toEqual([204, 412, 412])
+    expect(statuses.toSorted()).toEqual([204, 412])
   })
 
-  it('garde de la place aux coffres existants quand il n’y en a plus pour de nouveaux', async () => {
-    await restart(true, 5000)
-    const etag = (await signUp(ALICE, 'x'.repeat(1000))).headers.get('ETag')!
-    expect((await signUp(BOB, 'x'.repeat(1000))).status).toBe(204)
-    expect((await signUp('c'.repeat(64))).status).toBe(507)
-    expect(await about()).toMatchObject({ inscriptions: true, complet: true })
-    expect((await guest('c'.repeat(64))).status).toBe(507)
-    expect((await guest(ALICE, 'PUT', { 'If-Match': etag }, 'y')).status).toBe(204)
-    // La place prise est de nouveau comptée après un redémarrage.
-    await restart(true, 3000)
-    expect((await signUp('c'.repeat(64))).status).toBe(507)
-    // Plein, un coffre qui ne grossit pas continue, avec un historique réduit.
-    let tag = (await guest(BOB)).headers.get('ETag')!
-    for (const letter of 'abcd') {
-      const sent = await guest(BOB, 'PUT', { 'If-Match': tag }, letter.repeat(1000))
-      expect(sent.status).toBe(204)
-      tag = sent.headers.get('ETag')!
-    }
-    // Pour grossir, il prend la place des vieilles versions des autres, puis il n'y en a plus.
-    const history = join(folder, 'coffres', (await readdir(join(folder, 'coffres')))[0]!)
-    expect(await readdir(join(history, 'historique'))).toHaveLength(1)
-    const small = (await guest(ALICE)).headers.get('ETag')!
-    const grown = await guest(ALICE, 'PUT', { 'If-Match': small }, 'z'.repeat(400))
-    expect(grown.status).toBe(204)
-    const tooBig = { 'If-Match': grown.headers.get('ETag')! }
-    expect((await guest(ALICE, 'PUT', tooBig, 'z'.repeat(900))).status).toBe(507)
-  })
-
-  it('limite les nouveaux coffres par adresse, sans gêner les autres', async () => {
-    await restart(true)
-    const token = (n: number) => String(n).padStart(64, '0')
-    for (let n = 0; n < 10; n++)
-      expect((await signUp(token(n), 'x', { 'X-Real-IP': '1.2.3.4' })).status).toBe(204)
-    expect((await signUp(ALICE, 'x', { 'X-Real-IP': '1.2.3.4' })).status).toBe(429)
-    // Dit dès la lecture, avant de faire noter un lien.
-    expect((await guest(ALICE, 'GET', { 'X-Real-IP': '1.2.3.4' })).status).toBe(429)
-    expect((await guest(token(0), 'GET', { 'X-Real-IP': '1.2.3.4' })).status).toBe(200)
-    expect((await signUp(ALICE, 'x', { 'X-Real-IP': '5.6.7.8' })).status).toBe(204)
-  })
-
-  it('ne laisse pas dépasser la limite par des envois simultanés', async () => {
-    await restart(true)
-    const headers = { 'X-Real-IP': '1.2.3.4' }
-    const token = (n: number) => String(n).padStart(64, '0')
-    for (let n = 0; n < 9; n++) await signUp(token(n), 'x', headers)
-    const statuses = await Promise.all(
-      [10, 11, 12].map(async (n) => (await signUp(token(n), 'x', headers)).status),
-    )
-    expect(statuses.filter((status) => status === 204)).toHaveLength(1)
-  })
-
-  it('compte un téléchargement jusqu’au bout', async () => {
-    await restart(true)
-    const vaults = new GuestVaults(folder, { maxBytes: 2 ** 26, totalBytes: 2 ** 30 })
-    await vaults.write(vaults.idOf(ALICE)!, Buffer.alloc(2 ** 25), null)
-    // Trois appareils qui commencent à recevoir, puis ne lisent plus.
-    const headers = { Authorization: `Bearer ${ALICE}` }
+  it('limite les échanges simultanés, sans qu’un coffre bloque les autres', async () => {
+    const guests = new GuestVaults(folder)
+    const token = await guests.add('Camille')
+    const vault = await guests.find(token)
+    await vault!.write(Buffer.alloc(2 ** 25), null)
+    // Deux appareils qui commencent à recevoir, puis ne lisent plus.
     const stuck = await Promise.all(
-      Array.from({ length: 3 }, () => {
-        const download = httpRequest(`${origin}/api/coffres`, { headers, agent: false })
+      [1, 2].map(async () => {
+        const download = httpRequest(`${origin}/api/coffre`, { headers: as(token), agent: false })
         download.on('error', () => {}).end()
-        return once(download, 'response').then(() => download)
+        await once(download, 'response')
+        return download
       }),
     )
-    expect((await guest(ALICE)).status).toBe(429)
+    expect((await call('GET', as(token))).status).toBe(503)
+    expect((await create('principal')).status).toBe(204)
     for (const download of stuck) download.destroy()
-    await vi.waitFor(async () => expect((await guest(BOB)).status).toBe(404))
+    await vi.waitFor(async () => expect((await call('GET', as(token))).status).toBe(200))
   })
 
-  it('un envoi refusé ne coûte rien à l’historique des autres', async () => {
-    const vaults = new GuestVaults(folder, { maxBytes: 1000, totalBytes: 4000 })
-    const [alice, bob] = [vaults.idOf(ALICE)!, vaults.idOf(BOB)!]
-    let etag: string | null = null
-    for (const letter of 'abc') {
-      const result = await vaults.write(alice, Buffer.from(letter.repeat(600)), etag)
-      if (result.written) etag = result.etag
-    }
-    const first = await vaults.write(bob, Buffer.from('x'.repeat(100)), null)
-    const versions = () => readdir(join(folder, 'coffres', alice, 'historique'))
-    expect(await versions()).toHaveLength(3)
+  it('refuse un jeton inconnu ou retiré, sans rien créer', async () => {
+    for (const token of ['a'.repeat(64), '../..', ''])
+      expect((await send(token, 'x')).status).toBe(401)
+    expect(await readdir(folder)).not.toContain('coffres')
 
-    const big = Buffer.alloc(1000)
-    expect(await vaults.write(bob, big, '"périmé"')).toEqual({ written: false })
-    expect(await versions()).toHaveLength(3)
-    const seen = first.written ? first.etag : null
-    expect(await vaults.write(bob, big, seen)).toMatchObject({ written: true })
-    expect(await versions()).toHaveLength(1)
-
-    // Un dossier supprimé à la main ne bloque pas les autres.
-    const third = vaults.idOf('c'.repeat(64))!
-    await vaults.write(third, Buffer.alloc(400), null)
-    await rm(join(folder, 'coffres', alice), { recursive: true })
-    const last = await vaults.read(bob)
-    expect(await vaults.write(bob, Buffer.alloc(1200), etagOf(last!))).toMatchObject({
-      written: true,
-    })
+    const guests = new GuestVaults(folder)
+    const token = await guests.add('Camille')
+    await send(token, 'x')
+    const { folder: gone } = (await guests.list())[0]!
+    await rm(join(folder, gone), { recursive: true })
+    expect((await call('GET', as(token))).status).toBe(401)
+    expect((await send(token, 'x')).status).toBe(401)
   })
 
-  it('ne retire que les plus vieilles versions d’un gros coffre', async () => {
-    const vaults = new GuestVaults(folder, { maxBytes: 1000, totalBytes: 100_000 })
-    const id = vaults.idOf(ALICE)!
-    const history = join(folder, 'coffres', id, 'historique')
-    await mkdir(history, { recursive: true })
-    for (let day = 1; day <= 6; day++)
-      await writeFile(
-        join(history, `0000000${day}_2026-01-0${day}T00-00-00.000Z.coffre`),
-        String(day).repeat(900),
-      )
-    await vaults.prepare()
-    const result = await vaults.write(id, Buffer.alloc(900), null)
-    expect(result.written).toBe(true)
-    const kept = await readdir(history)
-    expect(kept.toSorted().map((name) => Number(name.slice(0, 8)))).toEqual([5, 6, 7])
+  it('n’écrit jamais le jeton, et refuse deux fois le même nom', async () => {
+    const guests = new GuestVaults(folder)
+    const token = await guests.add('Camille')
+    const [id] = await readdir(join(folder, 'coffres'))
+    expect(id).not.toContain(token)
+    expect(await readFile(join(folder, 'coffres', id!, 'nom'), 'utf8')).toBe('Camille\n')
+    await expect(guests.add('camille')).rejects.toThrow('déjà un coffre')
   })
 
-  it('compte une adresse IPv6 par bloc /64', () => {
-    expect(networkOf('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2')
-    expect(networkOf('2001:db8::1')).toBe('2001:db8:0:0')
-    expect(networkOf('::1')).toBe('0:0:0:0')
-    expect(networkOf('::ffff:1.2.3.4')).toBe('::ffff:1.2.3.4')
+  it('garde les coffres créés depuis l’app par la version précédente', async () => {
+    const token = 'c'.repeat(64)
+    const id = createHash('sha256').update(token).digest('hex')
+    await mkdir(join(folder, 'coffres', id), { recursive: true })
+    await writeFile(join(folder, 'coffres', id, 'notes.coffre'), 'anciennes')
+    const former = await fetch(`${origin}/api/coffres`, { headers: as(token) })
+    expect(await former.text()).toBe('anciennes')
+    expect(await new GuestVaults(folder).list()).toMatchObject([{ name: '(sans nom)' }])
   })
 })
 
 describe('lancement par Node', () => {
-  const launch = (file: string, env = {}) =>
-    spawn(process.execPath, [fileURLToPath(new URL(`../${file}`, import.meta.url))], {
+  const launch = (file: string, env = {}, args: string[] = []) =>
+    spawn(process.execPath, [fileURLToPath(new URL(`../${file}`, import.meta.url)), ...args], {
       env: {
         ...process.env,
         DATA_DIR: folder,
@@ -379,8 +267,24 @@ describe('lancement par Node', () => {
     const [other] = await once(launch('lien.ts', { HTTPS_PORT: '8443' }).stdout, 'data')
     expect(String(other)).toContain('https://notes.exemple.fr:8443/api/coffre#')
 
-    const [refused] = await once(launch('main.ts', { INSCRIPTIONS: 'ouais' }).stderr, 'data')
-    expect(String(refused)).toContain('INSCRIPTIONS doit valoir')
+    const coffres = async (...args: string[]) => {
+      const command = launch('coffres.ts', {}, args)
+      let text = ''
+      command.stdout.on('data', (chunk) => (text += chunk))
+      command.stderr.on('data', (chunk) => (text += chunk))
+      const [status] = await once(command, 'close')
+      return { status, text }
+    }
+    const added = await coffres('ajouter', 'Camille')
+    expect(added.text).toMatch(/https:\/\/notes\.exemple\.fr\/api\/coffre#[0-9a-f]{64}/)
+    expect(added.text).not.toContain(token)
+    expect((await coffres('liste')).text).toContain('Camille : encore vide')
+    expect(await coffres('ajouter')).toMatchObject({ status: 1 })
+
+    const capped = launch('main.ts', { MAX_MB: '900' })
+    const [warning] = await once(capped.stderr, 'data')
+    expect(String(warning)).toContain('MAX_MB ramené à 350')
+    capped.kill('SIGTERM')
 
     child.kill('SIGTERM')
     const [code] = await once(child, 'exit')
@@ -432,6 +336,35 @@ describe('historique', () => {
       readFile(join(folder, 'historique', name), 'utf8'),
     )
     expect(await Promise.all(contents)).toEqual(['avant', 'après'])
+  })
+
+  it('limite la place de l’historique, en gardant les versions les plus récentes', async () => {
+    const storage = new VaultStorage(folder, 250)
+    let etag: string | null = null
+    for (const letter of ['a', 'b', 'c', 'd']) {
+      const result = await storage.write(Buffer.from(letter.repeat(100)), etag)
+      if (result.written) etag = result.etag
+    }
+    const contents = (await files()).map((name) =>
+      readFile(join(folder, 'historique', name), 'utf8'),
+    )
+    expect((await Promise.all(contents)).map((text) => text[0])).toEqual(['c', 'd'])
+    // Même plus gros que la limite, le dernier état garde sa copie.
+    await storage.write(Buffer.alloc(300), etag)
+    expect(await files()).toHaveLength(1)
+  })
+
+  it('quand la place manque, garde les jours passés avant les versions d’une même journée', async () => {
+    const history = join(folder, 'historique')
+    for (let rank = 1; rank <= 6; rank++) {
+      const day = Math.min(rank, 3)
+      await writeFile(
+        join(history, `0000000${rank}_2026-01-0${day}T0${rank}-00-00.000Z.coffre`),
+        String(rank).repeat(100),
+      )
+    }
+    await new VaultStorage(folder, 450).write(Buffer.from('7'.repeat(100)), null)
+    expect((await files()).map((name) => Number(name.slice(0, 8)))).toEqual([1, 2, 6, 7])
   })
 
   it('se fie à l’ordre des versions, pas à l’horloge', () => {
