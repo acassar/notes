@@ -55,11 +55,22 @@ export const fakeFilePicker = (page: Page) =>
     })
   })
 
-export const readFile = (page: Page) =>
+export const readFile = (page: Page): Promise<number[]> =>
   page.evaluate(async () => {
     const root = await navigator.storage.getDirectory()
-    const file = await (await root.getFileHandle('nas.coffre')).getFile()
-    return [...new Uint8Array(await file.arrayBuffer())]
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const file = await (await root.getFileHandle('nas.coffre')).getFile()
+        return [...new Uint8Array(await file.arrayBuffer())]
+      } catch (error) {
+        // Pendant que l'app remplace le fichier, il disparaît un instant : on relit le nouveau.
+        const replaced =
+          error instanceof DOMException &&
+          ['NotReadableError', 'NotFoundError'].includes(error.name)
+        if (!replaced || attempt === 20) throw error
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
   })
 
 export const writeFile = (page: Page, bytes: number[]) =>
