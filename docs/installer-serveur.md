@@ -22,8 +22,8 @@ rangé dans `~/notes-serveur`.
 
 ## Connecter l'app
 
-Choisis le serveur comme moyen de synchro et colle le lien dans « Adresse du coffre sur le serveur » :
-le jeton se remplit tout seul. Sur les appareils suivants, « J'ai déjà un coffre », puis le même lien.
+À l'accueil, choisis « Sur un serveur » (ou, dans Réglages, « Brancher un serveur ») et colle le lien dans « Adresse du coffre sur le serveur » :
+le jeton se remplit tout seul. Fais de même, avec le même lien, sur les appareils suivants.
 
 Ce lien donne accès au coffre : qui l'a peut le télécharger ou l'écraser. Si le coffre est chiffré,
 il faut encore ta phrase secrète ou ta clé de secours pour lire les notes. Un serveur garde un seul coffre.
@@ -47,7 +47,8 @@ jours. Importer une ancienne version dans tes notes actuelles ne ramène pas ce 
 supprimé depuis : la fusion garde toujours le plus récent. Pour revenir en arrière :
 
 1. Récupère l'historique avec la commande ci-dessus, et choisis un fichier `.coffre` d'avant l'erreur.
-2. Ouvre l'app dans une fenêtre de navigation privée, « J'ai déjà un coffre », puis ce fichier.
+2. Ouvre l'app dans une fenêtre de navigation privée, « Dans un fichier chiffré », « Ouvrir un fichier
+   existant », puis ce fichier.
 3. Copie le texte voulu, ou exporte tout en Markdown dans Réglages.
 4. Dans ton app habituelle, colle le texte ou importe les fichiers Markdown (les images ne suivent pas).
 

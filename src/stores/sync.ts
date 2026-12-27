@@ -3,7 +3,13 @@ import { defineStore } from 'pinia'
 import { fromUtf8, utf8 } from '@/crypto/bytes'
 import { DamagedDataError, open, seal } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
-import { OtherVaultError, SyncEngine } from '@/sync/engine'
+import {
+  OtherVaultError,
+  ReplacedVaultError,
+  SyncEngine,
+  WouldExposeError,
+  type SyncOptions,
+} from '@/sync/engine'
 import { askPermission, FileProvider } from '@/sync/fileProvider'
 import {
   PermissionNeededError,
@@ -14,7 +20,7 @@ import {
 } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
-import { useVaultStore } from './vault'
+import { useVaultStore, type TargetFor } from './vault'
 
 export type SyncStatus =
   | 'off'
@@ -26,6 +32,8 @@ export type SyncStatus =
   | 'permission'
   /** Contenu distant illisible : on peut le réécrire depuis cet appareil. */
   | 'damaged'
+  /** Copie distante chiffrée, notes d'ici en clair : il faut un accord pour la remplacer. */
+  | 'exposes'
   | 'error'
 
 const AFTER_EDIT = 5_000
@@ -41,6 +49,17 @@ export function explainSyncError(error: unknown): { status: SyncStatus; message:
     return { status: 'waiting', message: 'Un autre appareil écrit en même temps. Nouvel essai.' }
   if (error instanceof DamagedDataError)
     return { status: 'damaged', message: 'Le coffre distant est vide ou abîmé.' }
+  if (error instanceof WouldExposeError)
+    return {
+      status: 'exposes',
+      message: "La copie distante est encore chiffrée, alors que tes notes d'ici ne le sont plus.",
+    }
+  if (error instanceof ReplacedVaultError)
+    return {
+      status: 'error',
+      message:
+        'Le chiffrement a été changé depuis un autre appareil. Enregistre une sauvegarde, puis efface les notes de cet appareil et rouvre-les.',
+    }
   if (error instanceof OtherVaultError)
     return { status: 'error', message: "C'est le coffre d'un autre jeu de notes." }
   if (error instanceof NotAVaultError)
@@ -57,18 +76,22 @@ export const useSyncStore = defineStore('sync', () => {
   const status = ref<SyncStatus>('off')
   const message = ref('')
   const lastSync = ref<number | null>(null)
+  /** Le dernier branchement a échoué parce qu'il aurait rendu lisible une copie chiffrée. */
+  const refusedToExpose = ref(false)
   const kind = ref<StoredTarget['kind'] | null>(null)
   /** Nom du fichier ou adresse du serveur. */
   const place = ref('')
 
   let engine: SyncEngine | null = null
+  let provider: SyncProvider | null = null
   let handle: FileSystemFileHandle | null = null
+  let server: ServerSettings | null = null
   let running: Promise<void> | null = null
   /** Vrai du verrouillage à la prochaine ouverture : le coffre se vide, il ne faut plus l'envoyer. */
   let closing = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  function run(options: { full?: boolean; repair?: boolean } = {}): Promise<void> {
+  function run(options: SyncOptions = {}): Promise<void> {
     if (!engine || closing) return Promise.resolve()
     // Une synchro demandée pendant une autre passe après elle, pour ne rien oublier.
     if (running) return running.then(() => run(options))
@@ -93,57 +116,101 @@ export const useSyncStore = defineStore('sync', () => {
     return running
   }
 
-  function attach(provider: SyncProvider, established: boolean) {
-    engine = new SyncEngine(provider, vault.local(), established)
+  function attach(chosen: SyncProvider, established: boolean) {
+    provider = chosen
+    engine = new SyncEngine(chosen, vault.local(), established)
   }
 
   function detach() {
     clearTimeout(timer)
     engine = null
+    provider = null
     handle = null
+    server = null
     kind.value = null
     place.value = ''
     status.value = 'off'
     message.value = ''
+    refusedToExpose.value = false
     lastSync.value = null
   }
 
-  async function sealSettings(settings: ServerSettings) {
-    return seal(vault.local().key, utf8(JSON.stringify(settings)), 'serveur')
-  }
+  const currentTarget: TargetFor = async (key) =>
+    handle
+      ? { kind: 'file', handle }
+      : {
+          kind: 'server',
+          sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
+        }
 
   /** `established` : le coffre s'y trouve déjà (on vient de l'y ouvrir). */
-  async function connectFile(chosen: FileSystemFileHandle, established = false) {
+  async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
     detach()
     if (!(await askPermission(chosen))) return false
     handle = chosen
     kind.value = 'file'
     place.value = chosen.name
     attach(new FileProvider(chosen), established)
-    await run({ full: true })
-    return keepIfWorking({ kind: 'file', handle: chosen })
+    await run({ full: true, expose })
+    return keepIfWorking()
   }
 
-  async function connectServer(settings: ServerSettings, established = false) {
+  async function connectServer(settings: ServerSettings, established = false, expose = false) {
     detach()
+    server = settings
     kind.value = 'server'
     place.value = settings.url
     attach(new ServerProvider(settings), established)
-    await run({ full: true })
-    return keepIfWorking({ kind: 'server', sealed: await sealSettings(settings) })
+    await run({ full: true, expose })
+    return keepIfWorking()
   }
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
-  async function keepIfWorking(target: StoredTarget) {
+  async function keepIfWorking() {
     const failure = { status: status.value, message: message.value }
     if (failure.status === 'ok') {
-      await setMeta('target', target)
+      await setMeta('target', await currentTarget(vault.local().key))
       return true
     }
     detach()
     await deleteMeta('target')
     message.value = failure.message
+    refusedToExpose.value = failure.status === 'exposes'
     return false
+  }
+
+  /** La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient. */
+  async function prepareSwitch() {
+    if (!provider) return
+    await run({ full: true })
+    if (status.value !== 'ok')
+      throw new ProviderError(
+        "La synchro doit d'abord aboutir. Réessaie quand le disque ou le serveur répond, ou débranche-la.",
+      )
+  }
+
+  /**
+   * Change le chiffrement, puis remplace la copie distante par le nouveau coffre. Rend faux si
+   * cette copie garde encore son ancienne forme.
+   */
+  async function switchVault(convert: (targetFor?: TargetFor) => Promise<void>) {
+    if (!provider) {
+      await convert()
+      return true
+    }
+    await prepareSwitch()
+    const current = provider
+    engine = null
+    try {
+      await convert(currentTarget)
+    } finally {
+      // Verrouillé entre-temps : la synchro reprendra au déverrouillage, avec un nouveau provider.
+      if (provider === current && !closing) attach(current, true)
+    }
+    if (!engine) return false
+    // L'accord a été donné en confirmant le changement, qui parle de la copie synchronisée.
+    await run({ full: true, expose: true })
+    return (status.value as SyncStatus) === 'ok'
   }
 
   async function disconnect() {
@@ -170,6 +237,7 @@ export const useSyncStore = defineStore('sync', () => {
       const settings = JSON.parse(
         fromUtf8(await open(vault.local().key, target.sealed, 'serveur')),
       ) as ServerSettings
+      server = settings
       place.value = settings.url
       attach(new ServerProvider(settings), true)
     }
@@ -218,6 +286,9 @@ export const useSyncStore = defineStore('sync', () => {
     run,
     connectFile,
     connectServer,
+    refusedToExpose,
+    prepareSwitch,
+    switchVault,
     disconnect,
     reconnect,
   }

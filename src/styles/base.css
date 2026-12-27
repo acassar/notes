@@ -17,6 +17,23 @@
   color-scheme: light;
 }
 
+/* Une couleur par endroit où vivent les notes ; --place est celle de l'endroit actuel. */
+[data-place] {
+  --place-soft: color-mix(in srgb, var(--place) 13%, var(--surface));
+}
+[data-place='device'] {
+  --place: light-dark(#4d4f9e, #b0b3f5);
+}
+[data-place='file'] {
+  --place: light-dark(#8a5a0a, #ecbc66);
+}
+[data-place='server'] {
+  --place: light-dark(#1c6b43, #7fd3a5);
+}
+[data-place='plain'] {
+  --place: light-dark(#a8321f, #ff9a86);
+}
+
 /* Le thème sombre sert dans deux cas : choisi dans les réglages, ou demandé par le système. */
 :root[data-theme='dark'] {
   --bg: #12191b;

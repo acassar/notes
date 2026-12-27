@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { FolderPlus, Menu, Pencil, Plus, Search, Trash2, X } from '@lucide/vue'
 import NoteEditor from '@/components/NoteEditor.vue'
 import NoteList from '@/components/NoteList.vue'
+import PlaceBadge from '@/components/PlaceBadge.vue'
 import SideBar from '@/components/SideBar.vue'
 import { askText, confirmAction } from '@/composables/useDialogs'
 import type { Note } from '@/model/items'
@@ -196,6 +197,7 @@ async function remove() {
           <Trash2 :size="18" />
         </button>
       </header>
+      <PlaceBadge class="place" />
       <div class="search">
         <Search :size="17" />
         <input v-model="search" type="search" placeholder="Chercher" aria-label="Chercher" />
@@ -229,6 +231,8 @@ async function remove() {
 <style scoped>
 .layout {
   height: 100%;
+  /* Un rappel qui reste visible même quand une note occupe tout l'écran. */
+  border-top: 4px solid var(--place);
 }
 .list {
   position: relative;
@@ -251,6 +255,10 @@ h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 1.2rem;
+}
+.place {
+  width: auto;
+  margin: 0 16px 10px;
 }
 .search {
   display: flex;
@@ -348,7 +356,7 @@ h1 {
     grid-template-columns: 240px 320px minmax(0, 1fr);
   }
   .layout > * {
-    height: 100vh;
+    height: calc(100vh - 4px);
     min-width: 0;
   }
   .drawer,
@@ -356,7 +364,8 @@ h1 {
     border-right: 1px solid var(--line);
   }
   .burger,
-  .veil {
+  .veil,
+  .place {
     display: none;
   }
   .reader {

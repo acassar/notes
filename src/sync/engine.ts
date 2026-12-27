@@ -1,5 +1,4 @@
-import type { VaultHeader } from '@/crypto/vault'
-import { DamagedDataError } from '@/crypto/vault'
+import { DamagedDataError, isPlain, type VaultHeader, type VaultKey } from '@/crypto/vault'
 import type { Item } from '@/model/items'
 import { mergeItems } from '@/model/merge'
 import { RemoteChangedError, type RemoteVersion, type SyncProvider } from './provider'
@@ -7,7 +6,7 @@ import { decodeVault, encodeVault, readHeader } from './vaultFile'
 
 /** Ce que le moteur a besoin de savoir du coffre ouvert sur cet appareil. */
 export interface LocalVault {
-  key: CryptoKey
+  key: VaultKey
   header(): VaultHeader
   /** L'état à l'instant, frappes en cours comprises. */
   items(): ReadonlyMap<string, Item>
@@ -15,14 +14,36 @@ export interface LocalVault {
   revision(): number
   applyRemote(items: Item[]): void
   adoptHeader(header: VaultHeader): void
+  /** Clé d'une ancienne forme de ce coffre, tant que sa copie distante n'a pas été remplacée. */
+  previousKey(vaultId: string): VaultKey | undefined
+  /** La copie distante est à jour : les anciennes formes ne doivent plus être acceptées. */
+  forgetPrevious(): void
 }
 
 export class OtherVaultError extends Error {}
+/** Le coffre distant a changé de chiffrement depuis un autre appareil. */
+export class ReplacedVaultError extends OtherVaultError {}
+
+/** La copie distante est chiffrée, les notes d'ici ne le sont plus : la remplacer l'exposerait. */
+export class WouldExposeError extends Error {}
+
+export interface SyncOptions {
+  /** Relit tout, même si rien ne semble avoir bougé. */
+  full?: boolean
+  /**
+   * Remplace un contenu abîmé par celui de cet appareil ; les autres y rajouteront ce qu'ils ont de
+   * plus à leur tour.
+   */
+  repair?: boolean
+  /** La personne accepte que la copie distante, chiffrée jusqu'ici, devienne lisible. */
+  expose?: boolean
+}
 
 const MAX_ATTEMPTS = 5
 
 /** Fait converger un coffre local et un coffre distant. */
 export class SyncEngine {
+  private mayExpose = false
   private known: { version: RemoteVersion; revision: number } | null = null
 
   constructor(
@@ -32,16 +53,15 @@ export class SyncEngine {
     private established: boolean,
   ) {}
 
-  /**
-   * `full` relit tout, même si rien ne semble avoir bougé. `repair` remplace un contenu abîmé par
-   * celui de cet appareil ; les autres y rajouteront ce qu'ils ont de plus à leur tour.
-   */
-  async sync({ full = false, repair = false } = {}): Promise<void> {
+  async sync({ full, repair = false, expose }: SyncOptions = {}): Promise<void> {
+    // Un accord donné vaut aussi pour les nouveaux essais, si le disque ne répond pas tout de suite.
+    if (expose) this.mayExpose = true
     if (full || repair) this.known = null
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
         await this.once(repair)
         this.established = true
+        this.local.forgetPrevious()
         return
       } catch (error) {
         if (!(error instanceof RemoteChangedError)) throw error
@@ -85,10 +105,28 @@ export class SyncEngine {
   private async absorb(bytes: Parameters<typeof decodeVault>[1], repair: boolean) {
     let remote
     try {
-      if (readHeader(bytes).vaultId !== this.local.header().vaultId) throw new OtherVaultError()
+      const theirs = readHeader(bytes)
+      const ours = this.local.header()
+      if (theirs.vaultId !== ours.vaultId) {
+        const previous = this.local.previousKey(theirs.vaultId)
+        if (previous) {
+          if (isPlain(ours) && !isPlain(theirs) && !this.mayExpose) throw new WouldExposeError()
+          // L'ancienne forme de ce coffre : on prend ce qu'un autre appareil a pu y ajouter, puis
+          // on la remplace.
+          const old = await decodeVault(previous, bytes)
+          const { changed } = mergeItems(this.local.items(), old.items)
+          if (changed.length) this.local.applyRemote(changed)
+          return true
+        }
+        throw theirs.replaces?.includes(ours.vaultId)
+          ? new ReplacedVaultError()
+          : new OtherVaultError()
+      }
       remote = await decodeVault(this.local.key, bytes)
     } catch (error) {
-      if (repair && !(error instanceof OtherVaultError)) return true
+      // Réparer remplace ce qui est abîmé, pas ce qu'on n'a pas le droit de remplacer.
+      const forbidden = error instanceof OtherVaultError || error instanceof WouldExposeError
+      if (repair && !forbidden) return true
       throw error
     }
     // À partir d'ici, plus d'attente : rien ne peut être tapé entre la fusion et l'application.

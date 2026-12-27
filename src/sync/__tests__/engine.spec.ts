@@ -1,13 +1,28 @@
 // @vitest-environment node
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Bytes } from '@/crypto/bytes'
-import { createVault, DamagedDataError, type VaultHeader } from '@/crypto/vault'
+import {
+  createPlainHeader,
+  createVault,
+  isPlain,
+  NO_ENCRYPTION,
+  DamagedDataError,
+  type EncryptedHeader,
+  type VaultHeader,
+  type VaultKey,
+} from '@/crypto/vault'
 import type { Item, Notebook } from '@/model/items'
-import { OtherVaultError, SyncEngine, type LocalVault } from '../engine'
+import {
+  OtherVaultError,
+  ReplacedVaultError,
+  SyncEngine,
+  WouldExposeError,
+  type LocalVault,
+} from '../engine'
 import { RemoteChangedError, type SyncProvider } from '../provider'
 import { NotAVaultError, readHeader } from '../vaultFile'
 
-let header: VaultHeader
+let header: EncryptedHeader
 let key: CryptoKey
 beforeAll(async () => {
   ;({ header, key } = await createVault('une phrase'))
@@ -40,8 +55,8 @@ class Memory implements SyncProvider {
 }
 
 class Device implements LocalVault {
-  key = key
-  own = header
+  key: VaultKey = key
+  own: VaultHeader = header
   map = new Map<string, Item>()
   count = 0
   engine: SyncEngine
@@ -56,6 +71,9 @@ class Device implements LocalVault {
   items = () => this.map
   revision = () => this.count
   applyRemote = (items: Item[]) => items.forEach((item) => this.map.set(item.id, item))
+  previous?: { vaultId: string; key: VaultKey }
+  previousKey = (id: string) => (this.previous?.vaultId === id ? this.previous.key : undefined)
+  forgetPrevious = () => void (this.previous = undefined)
   adoptHeader = (next: VaultHeader) => void (this.own = next)
 
   add(name: string) {
@@ -137,8 +155,8 @@ describe('synchro', () => {
     a.own = { ...header, updatedAt: header.updatedAt + 1000, wrappedKey: 'nouvelle' }
     await a.engine.sync({ full: true })
     await b.engine.sync()
-    expect(b.own.wrappedKey).toBe('nouvelle')
-    expect(readHeader(remote.bytes!).wrappedKey).toBe('nouvelle')
+    expect(b.own).toMatchObject({ wrappedKey: 'nouvelle' })
+    expect(readHeader(remote.bytes!)).toMatchObject({ wrappedKey: 'nouvelle' })
   })
 
   it("n'écrase pas un fichier vidé, tronqué ou étranger sans accord", async () => {
@@ -164,6 +182,51 @@ describe('synchro', () => {
 
     remote.put(new TextEncoder().encode('une lettre\nà mamie') as Bytes)
     await expect(new Device('d', remote).engine.sync()).rejects.toBeInstanceOf(NotAVaultError)
+  })
+
+  it('remplace son ancienne forme, et prévient les appareils restés sur elle', async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    a.add('un')
+    await a.engine.sync()
+    await b.engine.sync()
+    // b écrit encore dans l'ancien coffre pendant que a change de chiffrement.
+    b.add('deux')
+    await b.engine.sync()
+    const next = await createVault('autre phrase')
+    a.previous = { vaultId: header.vaultId, key }
+    a.key = next.key
+    a.own = { ...next.header, replaces: [header.vaultId] }
+    await a.engine.sync({ full: true })
+    expect(readHeader(remote.bytes!).vaultId).toBe(next.header.vaultId)
+    expect(a.names()).toEqual(['deux', 'un'])
+    await expect(b.engine.sync()).rejects.toBeInstanceOf(ReplacedVaultError)
+    // Une fois remplacée, l'ancienne forme n'est plus acceptée : on ne pourrait plus s'y fier.
+    const stale = new Memory()
+    const c = new Device('c', stale)
+    await c.engine.sync()
+    remote.put(stale.bytes!)
+    await expect(a.engine.sync()).rejects.toBeInstanceOf(OtherVaultError)
+  })
+
+  it('ne rend jamais lisible une copie chiffrée sans accord, même pour réparer', async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    b.add('secret de b')
+    await b.engine.sync()
+    a.previous = { vaultId: header.vaultId, key }
+    a.key = NO_ENCRYPTION
+    a.own = createPlainHeader()
+    const before = remote.bytes
+    await expect(a.engine.sync()).rejects.toBeInstanceOf(WouldExposeError)
+    await expect(a.engine.sync({ repair: true })).rejects.toBeInstanceOf(WouldExposeError)
+    expect(remote.bytes).toBe(before)
+    expect(a.names()).toEqual([])
+    await a.engine.sync({ expose: true })
+    expect(isPlain(readHeader(remote.bytes!))).toBe(true)
+    expect(a.names()).toEqual(['secret de b'])
   })
 
   it("refuse le coffre de quelqu'un d'autre, même pour réparer", async () => {

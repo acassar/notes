@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
+  choosePlace,
   createVault,
   editorText,
   fakeFilePicker,
@@ -15,14 +16,14 @@ import { startServer } from './server'
 const TOKEN = 'jeton-de-test'
 
 const openFound = async (page: Page) => {
-  await page.getByLabel('Phrase secrète du coffre').fill(PASSPHRASE)
+  await page.getByLabel('Leur phrase secrète').fill(PASSPHRASE)
   await page.getByRole('button', { name: 'Ouvrir', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Toutes les notes' })).toBeVisible()
 }
 const settings = (page: Page) => page.getByRole('link', { name: 'Réglages' }).click()
 const syncNow = async (page: Page) => {
-  await page.locator('button.badge').click()
-  await expect(page.locator('button.badge.ok')).toBeVisible()
+  await page.locator('nav button.badge').click()
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
 }
 
 test('fichier chiffré : deux appareils, puis un conflit', async ({ page, browser }) => {
@@ -41,11 +42,11 @@ test('fichier chiffré : deux appareils, puis un conflit', async ({ page, browse
   await fakeFilePicker(other)
   await other.goto('/')
   await writeFile(other, await readFile(page))
-  await other.getByRole('button', { name: "J'ai déjà un coffre" }).click()
-  await other.getByRole('button', { name: 'Dans un fichier' }).click()
+  await choosePlace(other, 'Dans un fichier chiffré')
+  await other.getByRole('button', { name: 'Ouvrir un fichier existant' }).click()
   await openFound(other)
   await expect(noteLink(other, 'Partagée')).toBeVisible()
-  await expect(other.locator('button.badge.ok')).toBeVisible()
+  await expect(other.locator('nav button.badge.ok')).toBeVisible()
 
   // Chacun modifie la même note de son côté.
   await noteLink(other, 'Partagée').click()
@@ -90,7 +91,7 @@ test('la synchro reprend toute seule après un déverrouillage', async ({ page }
   const before = (await readFile(page)).length
   await page.goto('/')
   await unlock(page)
-  await expect(page.locator('button.badge.ok')).toBeVisible()
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
   await writeNote(page, 'Plus tard', 'x'.repeat(50))
   // Sans rien toucher : l'envoi part quelques secondes après la frappe.
   await expect
@@ -120,8 +121,7 @@ test('serveur : même coffre sur deux appareils, et un jeton faux est refusé', 
 
   const other = await (await browser.newContext()).newPage()
   await other.goto('/')
-  await other.getByRole('button', { name: "J'ai déjà un coffre" }).click()
-  await other.getByRole('button', { name: 'Sur un serveur' }).click()
+  await choosePlace(other, 'Sur un serveur')
   // Le lien de connexion remplit les deux champs, et le jeton ne reste pas affiché dans l'adresse.
   await other.getByLabel('Adresse du coffre sur le serveur').click()
   await other.keyboard.type(`${server.url}#${TOKEN}`)
@@ -161,7 +161,7 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
   await noteLink(page, 'Secrète').click()
   await editorText(page).click()
   await page.keyboard.type('AJOUT ')
-  await page.locator('button.badge').click()
+  await page.locator('nav button.badge').click()
   await expect.poll(() => blocked).toBe(1)
   // La synchro qui suit une frappe se met en file : elle ne doit pas partir pendant la fermeture.
   await editorText(page).click()
@@ -175,7 +175,7 @@ test('serveur muet : le verrouillage n’attend pas, et rien n’est perdu', asy
 
   await page.unroute(server.url)
   await unlock(page)
-  await expect(page.locator('button.badge.ok')).toBeVisible()
+  await expect(page.locator('nav button.badge.ok')).toBeVisible()
   await noteLink(page, 'Secrète').click()
   await expect(editorText(page)).toContainText('AJOUT')
   await expect(editorText(page)).toContainText('SUITE')
