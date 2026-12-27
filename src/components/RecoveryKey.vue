@@ -2,8 +2,13 @@
 import { ref } from 'vue'
 import { showToast } from '@/composables/useToast'
 
-const { recoveryKey } = defineProps<{ recoveryKey: string; action: string; busy?: boolean }>()
-const emit = defineEmits<{ done: [] }>()
+const { recoveryKey } = defineProps<{
+  recoveryKey: string
+  action: string
+  busy?: boolean
+  cancellable?: boolean
+}>()
+const emit = defineEmits<{ done: []; cancel: [] }>()
 const noted = ref(false)
 
 async function copy() {
@@ -24,6 +29,9 @@ async function copy() {
     <label><input v-model="noted" type="checkbox" /> Je l'ai rangée en lieu sûr</label>
     <button class="button primary" :disabled="!noted || busy" @click="emit('done')">
       {{ action }}
+    </button>
+    <button v-if="cancellable" class="button" :disabled="busy" @click="emit('cancel')">
+      Annuler, ne rien changer
     </button>
   </div>
 </template>

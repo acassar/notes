@@ -2,14 +2,23 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Bytes } from '@/crypto/bytes'
 import {
+  createPlainHeader,
   createVault,
+  isPlain,
+  NO_ENCRYPTION,
   DamagedDataError,
   type EncryptedHeader,
   type VaultHeader,
   type VaultKey,
 } from '@/crypto/vault'
 import type { Item, Notebook } from '@/model/items'
-import { OtherVaultError, ReplacedVaultError, SyncEngine, type LocalVault } from '../engine'
+import {
+  OtherVaultError,
+  ReplacedVaultError,
+  SyncEngine,
+  WouldExposeError,
+  type LocalVault,
+} from '../engine'
 import { RemoteChangedError, type SyncProvider } from '../provider'
 import { NotAVaultError, readHeader } from '../vaultFile'
 
@@ -199,6 +208,25 @@ describe('synchro', () => {
     await c.engine.sync()
     remote.put(stale.bytes!)
     await expect(a.engine.sync()).rejects.toBeInstanceOf(OtherVaultError)
+  })
+
+  it('ne rend jamais lisible une copie chiffrée sans accord, même pour réparer', async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    b.add('secret de b')
+    await b.engine.sync()
+    a.previous = { vaultId: header.vaultId, key }
+    a.key = NO_ENCRYPTION
+    a.own = createPlainHeader()
+    const before = remote.bytes
+    await expect(a.engine.sync()).rejects.toBeInstanceOf(WouldExposeError)
+    await expect(a.engine.sync({ repair: true })).rejects.toBeInstanceOf(WouldExposeError)
+    expect(remote.bytes).toBe(before)
+    expect(a.names()).toEqual([])
+    await a.engine.sync({ expose: true })
+    expect(isPlain(readHeader(remote.bytes!))).toBe(true)
+    expect(a.names()).toEqual(['secret de b'])
   })
 
   it("refuse le coffre de quelqu'un d'autre, même pour réparer", async () => {

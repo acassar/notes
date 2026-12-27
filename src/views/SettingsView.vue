@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { ArrowLeft } from '@lucide/vue'
 import PlaceBadge from '@/components/PlaceBadge.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
@@ -24,6 +24,9 @@ const { values: preferences } = usePreferencesStore()
 
 const busy = ref(false)
 const problem = ref('')
+const problemText = useTemplateRef('problemText')
+// L'erreur s'affiche en haut, le bouton touché peut être tout en bas.
+watch(problem, () => problemText.value?.scrollIntoView({ block: 'center' }), { flush: 'post' })
 const choosingServer = ref(false)
 
 async function attempt(work: () => Promise<void>) {
@@ -47,17 +50,38 @@ const state = computed(() => {
   return sync.message
 })
 
+const confirmExposure = () =>
+  confirmAction({
+    title: 'Rendre cette copie lisible ?',
+    message:
+      "Elle est chiffrée, mais tes notes d'ici ne le sont plus. Toute personne qui y a accès pourra lire toutes les notes, celles de tes autres appareils comprises. Ils devront ensuite les rouvrir.",
+    action: 'Rendre lisible',
+    danger: true,
+  })
+const agreesToExpose = async () => sync.refusedToExpose && (await confirmExposure())
+
+async function expose() {
+  if (await confirmExposure()) await sync.run({ expose: true })
+}
+
 const connectFile = (mode: 'create' | 'open') =>
   attempt(async () => {
     const handle = await pickFile(mode === 'create' && !vault.encrypted ? 'create-plain' : mode)
     if (!handle) return
-    if (await sync.connectFile(handle)) showToast('Synchro branchée.')
+    if (
+      (await sync.connectFile(handle)) ||
+      ((await agreesToExpose()) && (await sync.connectFile(handle, false, true)))
+    )
+      showToast('Synchro branchée.')
     else problem.value = sync.message || "L'accès au fichier a été refusé."
   })
 
 const connectServer = (settings: ServerSettings) =>
   attempt(async () => {
-    if (await sync.connectServer(settings)) {
+    if (
+      (await sync.connectServer(settings)) ||
+      ((await agreesToExpose()) && (await sync.connectServer(settings, false, true)))
+    ) {
       choosingServer.value = false
       showToast('Synchro branchée.')
     } else problem.value = sync.message
@@ -170,6 +194,8 @@ const NOT_REPLACED =
 
 const prepareEncryption = (passphrase: string) =>
   attempt(async () => {
+    // Avant de montrer la clé de secours : inutile de la faire noter pour échouer ensuite.
+    await sync.prepareSwitch()
     const prepared = await vault.encrypt(passphrase)
     finishEncryption = prepared.finish
     newRecoveryKey.value = prepared.recoveryKey
@@ -182,6 +208,11 @@ const encrypt = () =>
     if (replaced) showToast('Notes chiffrées.')
     else problem.value = `Notes chiffrées ici. ${NOT_REPLACED}`
   })
+
+function cancelEncryption() {
+  newRecoveryKey.value = ''
+  problem.value = ''
+}
 
 async function removeEncryption() {
   const sure = await confirmAction({
@@ -205,7 +236,9 @@ async function erase() {
     message:
       sync.kind === null
         ? "Aucune synchro n'est branchée : sans sauvegarde, tes notes seront perdues pour toujours."
-        : 'Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ta phrase secrète.',
+        : vault.encrypted
+          ? 'Le coffre synchronisé reste en place. Tu pourras le rouvrir avec ta phrase secrète.'
+          : 'La copie synchronisée reste en place. Tu pourras la rouvrir depuis l’accueil.',
     action: 'Tout effacer ici',
     danger: true,
   })
@@ -215,7 +248,14 @@ async function erase() {
 
 <template>
   <main v-if="newRecoveryKey" class="alone">
-    <RecoveryKey :recovery-key="newRecoveryKey" action="Chiffrer mes notes" :busy @done="encrypt" />
+    <RecoveryKey
+      :recovery-key="newRecoveryKey"
+      action="Chiffrer mes notes"
+      :busy
+      cancellable
+      @done="encrypt"
+      @cancel="cancelEncryption"
+    />
     <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
   </main>
   <main v-else>
@@ -229,7 +269,7 @@ async function erase() {
     <section>
       <h2>Où sont tes notes</h2>
       <PlaceBadge />
-      <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
+      <p v-if="problem" ref="problemText" class="problem" role="alert">{{ problem }}</p>
 
       <template v-if="sync.kind && !busy">
         <p>
@@ -246,6 +286,9 @@ async function erase() {
             @click="sync.reconnect()"
           >
             Redonner l'accès
+          </button>
+          <button v-else-if="sync.status === 'exposes'" class="button danger" @click="expose">
+            Rendre la copie lisible
           </button>
           <button v-else-if="sync.status === 'damaged'" class="button primary" @click="repair">
             Réécrire depuis cet appareil

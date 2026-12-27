@@ -139,3 +139,65 @@ test('un fichier refusé n’est pas gardé comme destination', async ({ page })
   await expect(badge(page)).toContainText('Non chiffré, sur cet appareil')
   expect(await readFile(page)).toEqual([])
 })
+
+test('rebrancher un fichier chiffré après avoir enlevé le chiffrement demande un accord', async ({
+  page,
+}) => {
+  await fakeFilePicker(page)
+  await page.goto('/')
+  await choosePlace(page, 'Dans un fichier chiffré')
+  await page.getByRole('button', { name: 'Créer un nouveau fichier' }).click()
+  await finishCreation(page)
+  await expect(badge(page)).toContainText('Synchronisé')
+  await page.getByRole('link', { name: 'Réglages' }).click()
+  await page.getByRole('button', { name: 'Débrancher' }).click()
+  await page.getByRole('button', { name: 'Ne plus chiffrer' }).click()
+  await page.getByRole('button', { name: 'Enlever le chiffrement' }).click()
+  await expect(page.getByText('Chiffrement enlevé.')).toBeVisible()
+
+  const encrypted = await readFile(page)
+  await page.getByRole('button', { name: 'Choisir un fichier existant' }).click()
+  await expect(page.getByRole('heading', { name: 'Rendre cette copie lisible ?' })).toBeVisible()
+  await page.getByRole('button', { name: 'Annuler' }).click()
+  await expect(page.getByRole('alert')).toContainText('La copie distante est encore chiffrée')
+  expect(await readFile(page)).toEqual(encrypted)
+
+  await page.getByRole('button', { name: 'Choisir un fichier existant' }).click()
+  await page.getByRole('button', { name: 'Rendre lisible' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  expect(await fileText(page)).toContain('"encrypted":false')
+})
+
+test('chiffrer sans pouvoir joindre le serveur échoue avant de montrer la clé de secours', async ({
+  page,
+}) => {
+  const server = await startServer('jeton')
+  await page.goto('/')
+  await choosePlace(page, 'Sans chiffrement')
+  await page.getByRole('button', { name: 'Sur un serveur' }).click()
+  await page.getByLabel('Adresse du coffre sur le serveur').fill(server.url)
+  await page.getByLabel("Jeton d'accès").fill('jeton')
+  await page.getByRole('button', { name: 'Continuer' }).click()
+  await page.getByRole('button', { name: 'Commencer ici' }).click()
+  await expect(badge(page)).toContainText('Synchronisé')
+
+  const startEncrypting = async () => {
+    await page.getByLabel('Phrase secrète').fill('une phrase bien longue')
+    await page.getByLabel('La même, encore une fois').fill('une phrase bien longue')
+    await page.getByRole('button', { name: 'Continuer' }).click()
+  }
+  await page.getByRole('link', { name: 'Réglages' }).click()
+  await page.getByText('Chiffrer mes notes').click()
+  await page.route(server.url, (route) => route.abort())
+  await startEncrypting()
+  await expect(page.getByRole('alert')).toContainText("La synchro doit d'abord aboutir")
+  await expect(page.getByRole('alert')).toBeInViewport()
+  await expect(page.locator('output')).toBeHidden()
+
+  // Une fois le serveur revenu, on peut encore renoncer devant la clé.
+  await page.unroute(server.url)
+  await startEncrypting()
+  await page.getByRole('button', { name: 'Annuler, ne rien changer' }).click()
+  expect(await placeOf(page)).toBe('plain')
+  await server.stop()
+})

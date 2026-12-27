@@ -17,6 +17,7 @@ const DETAILS: Record<SyncStatus, string> = {
   waiting: 'En attente',
   permission: "Toucher pour redonner l'accès",
   damaged: 'Copie distante abîmée',
+  exposes: 'Accord à donner',
   error: 'Synchro en panne',
 }
 const detail = computed(() =>
@@ -24,7 +25,9 @@ const detail = computed(() =>
     ? `Synchronisé à ${shortDate(sync.lastSync)}`
     : DETAILS[sync.status],
 )
-const needsHelp = computed(() => ['permission', 'damaged', 'error'].includes(sync.status))
+const needsHelp = computed(() =>
+  ['permission', 'damaged', 'exposes', 'error'].includes(sync.status),
+)
 
 function act() {
   if (sync.status === 'permission') void sync.reconnect()
