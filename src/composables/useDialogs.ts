@@ -20,6 +20,12 @@ const show = (request: Omit<DialogRequest, 'resolve'>) =>
     currentDialog.value = { ...request, resolve }
   })
 
+/** Comme si on avait annulé : une question sur les notes ne doit pas rester une fois verrouillé. */
+export function dismissDialog() {
+  currentDialog.value?.resolve(null)
+  currentDialog.value = null
+}
+
 /** Rend le texte saisi, ou null si on annule. */
 export const askText = (options: {
   title: string

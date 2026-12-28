@@ -21,7 +21,7 @@ import {
   type SyncProvider,
 } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
-import { NewerFormatError, NotAVaultError, type VaultContent } from '@/sync/vaultFile'
+import { decodeVault, NewerFormatError, NotAVaultError, readHeader } from '@/sync/vaultFile'
 import { plural } from '@/utils/format'
 import { useVaultStore, type TargetFor } from './vault'
 
@@ -280,21 +280,30 @@ export const useSyncStore = defineStore('sync', () => {
     return false
   }
 
-  /** Le contenu de l'autre coffre trouvé, encore chiffré s'il l'est. */
-  async function readOtherVault(): Promise<Bytes> {
-    const remote = await providerFor(otherPlace!).read()
+  async function readOther(where: Place): Promise<Bytes> {
+    const remote = await providerFor(where).read()
     if (remote.status !== 'data') throw new DamagedDataError()
     return remote.bytes
+  }
+
+  /** De quoi demander sa phrase secrète. Rend null si on a verrouillé entre-temps. */
+  async function otherVaultHeader() {
+    const header = readHeader(await readOther(otherPlace!))
+    return otherPlace && header
   }
 
   /**
    * Fait passer les notes d'ici dans l'autre coffre trouvé, puis synchronise. L'endroit est retenu
    * avec la nouvelle clé : si la synchro n'aboutit pas tout de suite, elle reprendra toute seule.
    */
-  async function joinOtherVault(content: VaultContent, key: VaultKey) {
-    // Verrouillé pendant la question : la réponse ne vaut plus.
-    if (!otherPlace) return false
+  async function joinOtherVault(key: VaultKey) {
     const chosen = otherPlace
+    // Relu maintenant : un autre appareil a pu y écrire pendant la question.
+    const content = chosen && (await decodeVault(key, await readOther(chosen)))
+    if (!content || otherPlace !== chosen) {
+      showToast("Les coffres n'ont pas été réunis. Recommence.")
+      return false
+    }
     detach()
     const joined = (provider = pointTo(chosen))
     try {
@@ -431,7 +440,7 @@ export const useSyncStore = defineStore('sync', () => {
     connectServer,
     refusedToExpose,
     foundOtherVault,
-    readOtherVault,
+    otherVaultHeader,
     joinOtherVault,
     prepareSwitch,
     switchVault,

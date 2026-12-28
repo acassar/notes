@@ -17,7 +17,7 @@ import {
   type VaultKey,
 } from '@/crypto/vault'
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
-import { compareVersions, joinVersions, mergeItems } from '@/model/merge'
+import { joinVersions, mergeItems } from '@/model/merge'
 import { pictureIds } from '@/model/text'
 import {
   database,
@@ -54,9 +54,17 @@ type NotePatch = Partial<
   Pick<Note, 'title' | 'doc' | 'notebookId' | 'tags' | 'pinned' | 'favorite' | 'trashedAt'>
 >
 
-/** Vrai si l'un a pris la suite de l'autre en changeant de chiffrement. */
-const related = (a: VaultHeader, b: VaultHeader) =>
-  !!a.replaces?.includes(b.vaultId) || !!b.replaces?.includes(a.vaultId)
+const lineage = (header: VaultHeader) => [
+  header.vaultId,
+  ...(header.replaces ?? []),
+  ...(header.absorbed ?? []),
+]
+
+/** Vrai si leurs notes ont une histoire commune : changement de chiffrement, ou coffres réunis. */
+const related = (a: VaultHeader, b: VaultHeader) => {
+  const known = new Set(lineage(a))
+  return lineage(b).some((id) => known.has(id))
+}
 
 export const useVaultStore = defineStore('vault', () => {
   const status = ref<Status>('loading')
@@ -492,30 +500,25 @@ export const useVaultStore = defineStore('vault', () => {
     // Un coffre rejoint appartient aussi à d'autres appareils : il ne prend la suite de rien.
     const nextHeader: VaultHeader = joining
       ? created
-      : { ...created, replaces: [...(previous.replaces ?? []), previous.vaultId] }
+      : {
+          ...created,
+          replaces: [...(previous.replaces ?? []), previous.vaultId],
+          ...(previous.absorbed && { absorbed: [...previous.absorbed] }),
+        }
     // Vers un coffre chiffré, aucune ancienne clé ne doit rester en clair sur l'appareil.
     const nextPrevious = joining
       ? []
       : [...previousVaults, { vaultId: previous.vaultId, key: previousKey }].filter(
           (old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION,
         )
-    // Une suppression décidée dans un coffre ne vaut pas pour un autre, qui peut avoir importé la
-    // même note. Entre deux formes du même coffre, elle vaut toujours.
-    const dropped = new Set<Item>(
-      joining && !related(created, previous)
-        ? [...items.values()].filter((item) => item.type === 'deleted')
-        : [],
-    )
     const target = await targetFor?.(nextKey)
     const db = await database()
     const rows = await Promise.all(
-      [...items.values()]
-        .filter((item) => !dropped.has(item))
-        .map(async (item) => ({
-          id: item.id,
-          sealed: await sealJson(nextKey, item, item.id),
-          ...unsentMark(item.id),
-        })),
+      [...items.values()].map(async (item) => ({
+        id: item.id,
+        sealed: await sealJson(nextKey, item, item.id),
+        ...unsentMark(item.id),
+      })),
     )
     const past = await Promise.all(
       (await db.getAll('history')).map(async (row) => {
@@ -539,14 +542,9 @@ export const useVaultStore = defineStore('vault', () => {
       tx.objectStore('meta').put(nextPrevious, 'previous'),
       target && tx.objectStore('meta').put(target, 'target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
-      ...[...dropped].map(({ id }) => tx.objectStore('items').delete(id)),
       ...past.map((row) => tx.objectStore('history').put(row)),
       tx.done,
     ])
-    for (const item of dropped) {
-      items.delete(item.id)
-      unsent.delete(item.id)
-    }
     key = nextKey
     header.value = nextHeader
     previousVaults = nextPrevious
@@ -572,18 +570,35 @@ export const useVaultStore = defineStore('vault', () => {
     // Enlever le chiffrement est un choix à part, jamais la conséquence d'un branchement.
     if (joinedKey === NO_ENCRYPTION && encrypted.value) throw new Error('Notes à garder chiffrées')
     flushEditors()
-    if (!related(joined.header, header.value!)) keepDespite(joined.items)
-    return replaceWith(joined.header, joinedKey, targetFor, true)
+    if (!related(joined.header, header.value!)) keepFromBoth(joined.items)
+    return replaceWith(absorbing(joined.header), joinedKey, targetFor, true)
   }
 
-  /** Ce qui existe ici l'emporte sur sa suppression dans un coffre sans rapport avec celui-ci. */
-  function keepDespite(theirs: Item[]) {
-    const kept = theirs.flatMap((gone) => {
-      const ours = items.get(gone.id)
-      if (gone.type !== 'deleted' || !ours || ours.type === 'deleted') return []
-      if (compareVersions(ours.versions, gone.versions) === 'newer') return []
-      const { versions } = bump({ ...ours, versions: joinVersions(ours.versions, gone.versions) })
-      return [{ ...ours, versions }]
+  /** L'en-tête du coffre rejoint, qui retient que celui d'ici en fait maintenant partie. */
+  function absorbing(joined: VaultHeader): VaultHeader {
+    const known = new Set(lineage(joined))
+    const added = lineage(header.value!).filter((id) => !known.has(id))
+    if (!added.length) return joined
+    return {
+      ...joined,
+      absorbed: [...(joined.absorbed ?? []), ...added],
+      // Plus récent que celui de la copie distante, même si une horloge avance.
+      updatedAt: Math.max(Date.now(), joined.updatedAt + 1),
+    }
+  }
+
+  /**
+   * Une suppression décidée dans un coffre ne vaut pas pour un autre sans rapport, qui peut avoir
+   * importé la même note : ce qui existe d'un côté ou de l'autre est gardé.
+   */
+  function keepFromBoth(theirs: Item[]) {
+    const kept = theirs.flatMap((other) => {
+      const ours = items.get(other.id)
+      if (!ours || (ours.type === 'deleted') === (other.type === 'deleted')) return []
+      const alive = ours.type === 'deleted' ? other : ours
+      // Au-dessus des deux : aucun numéro déjà utilisé ici ne doit resservir.
+      const versions = joinVersions(ours.versions, other.versions)
+      return [{ ...alive, versions: bump({ ...alive, versions }).versions }]
     })
     if (kept.length) commit(...kept)
   }
@@ -597,8 +612,14 @@ export const useVaultStore = defineStore('vault', () => {
   async function setRemembered(value: boolean) {
     // Avant l'écriture : une conversion en cours ne doit pas remettre la clé après son effacement.
     if (!value) remembered.value = false
-    if (value && key !== NO_ENCRYPTION) await setMeta('rememberedKey', key!)
-    else await deleteMeta('rememberedKey')
+    // Dans la file des écritures : la clé retenue est celle qui vaut une fois la conversion finie.
+    const saved = queue.then(() =>
+      value && key && key !== NO_ENCRYPTION
+        ? setMeta('rememberedKey', key)
+        : deleteMeta('rememberedKey'),
+    )
+    queue = saved.catch(() => {})
+    await saved
     remembered.value = value
   }
 

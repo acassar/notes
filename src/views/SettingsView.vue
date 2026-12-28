@@ -96,8 +96,8 @@ async function askKey(
 
 /** Il y a déjà un autre coffre à cet endroit : propose d'y réunir les notes. Vrai si c'est fait. */
 async function joinOtherVault() {
-  const bytes = await sync.readOtherVault()
-  const found = readHeader(bytes)
+  const found = await sync.otherVaultHeader()
+  if (!found) return false
   const ask = {
     title: 'Réunir les deux coffres ?',
     message:
@@ -124,8 +124,7 @@ async function joinOtherVault() {
       'Rien ne sera chiffré : qui a accès à cet endroit pourra lire toutes les notes.'
     if (await confirmAction({ ...ask, warnings: [...risks, readable] })) key = NO_ENCRYPTION
   }
-  if (!key) return false
-  return sync.joinOtherVault(await decodeVault(key, bytes), key)
+  return !!key && sync.joinOtherVault(key)
 }
 
 /** `connect` reçoit l'accord de rendre lisible une copie chiffrée, une fois donné. */

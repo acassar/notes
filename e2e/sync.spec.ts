@@ -516,23 +516,25 @@ test('réunir : des notes chiffrées ne rejoignent pas un coffre lisible, l’in
   await server.stop()
 })
 
+/** Supprime une note pour de bon, en partant des réglages et en y revenant. */
+const destroy = async (target: Page, title: string) => {
+  await target.getByRole('link', { name: 'Retour aux notes' }).click()
+  await noteLink(target, title).click()
+  await target.getByRole('button', { name: "Plus d'actions" }).click()
+  await target.getByRole('button', { name: 'Mettre à la corbeille' }).click()
+  await target.getByRole('link', { name: 'Corbeille' }).click()
+  await target.getByRole('button', { name: 'Vider la corbeille' }).click()
+  await target.getByRole('dialog').getByRole('button', { name: 'Vider' }).click()
+  await expect(target.getByText('La corbeille est vide.')).toBeVisible()
+  await settings(target)
+}
+
 test('réunir : une note supprimée pour de bon dans un coffre reste si l’autre l’avait', async ({
   page,
   browser,
 }) => {
   const server = await startServer(TOKEN)
   const link = `${server.url}#${TOKEN}`
-  const destroy = async (target: Page, title: string) => {
-    await target.getByRole('link', { name: 'Retour aux notes' }).click()
-    await noteLink(target, title).click()
-    await target.getByRole('button', { name: "Plus d'actions" }).click()
-    await target.getByRole('button', { name: 'Mettre à la corbeille' }).click()
-    await target.getByRole('link', { name: 'Corbeille' }).click()
-    await target.getByRole('button', { name: 'Vider la corbeille' }).click()
-    await target.getByRole('dialog').getByRole('button', { name: 'Vider' }).click()
-    await expect(target.getByText('La corbeille est vide.')).toBeVisible()
-    await settings(target)
-  }
   await createVault(page, OTHER_PASSPHRASE)
   await writeNote(page, 'Supprimée ici', 'une')
   await writeNote(page, 'Supprimée là-bas', 'deux')
@@ -564,6 +566,65 @@ test('réunir : une note supprimée pour de bon dans un coffre reste si l’autr
   for (const device of [page, other])
     for (const title of ['Supprimée ici', 'Supprimée là-bas'])
       await expect(noteLink(device, title)).toBeVisible()
+  await server.stop()
+})
+
+test('réunir : le second appareil de l’ancien coffre suit, sans ramener ce qui a été supprimé', async ({
+  page,
+  browser,
+}) => {
+  const server = await startServer(TOKEN)
+  const link = `${server.url}#${TOKEN}`
+  await createVault(page)
+  await settings(page)
+  await connectTo(page, link)
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+
+  // Deux appareils sur un même coffre, rangé dans un fichier.
+  const first = await (await browser.newContext()).newPage()
+  await fakeFilePicker(first)
+  await createVault(first, OTHER_PASSPHRASE)
+  await writeNote(first, 'Gardée', 'une')
+  await writeNote(first, 'Supprimée', 'deux')
+  await settings(first)
+  await first.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(first.getByText('Tout est à jour')).toBeVisible()
+  const second = await (await browser.newContext()).newPage()
+  await fakeFilePicker(second)
+  await second.goto('/')
+  await writeFile(second, await readFile(first))
+  await choosePlace(second, 'Dans un fichier chiffré')
+  await second.getByRole('button', { name: 'Ouvrir un fichier existant' }).click()
+  await second.getByLabel('Leur phrase secrète').fill(OTHER_PASSPHRASE)
+  await second.getByRole('button', { name: 'Ouvrir', exact: true }).click()
+  await expect(noteLink(second, 'Supprimée')).toBeVisible()
+  await settings(second)
+
+  const join = async (target: Page) => {
+    await target.getByRole('button', { name: 'Débrancher' }).click()
+    await connectTo(target, link)
+    await target.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+    await target.getByRole('dialog').getByRole('button', { name: 'Réunir' }).click()
+    await expect(target.getByText('Notes réunies.')).toBeVisible()
+  }
+  await join(first)
+  await destroy(first, 'Supprimée')
+  await first.getByRole('button', { name: 'Synchroniser maintenant' }).click()
+  await expect(first.getByText('Tout est à jour')).toBeVisible()
+  await join(second)
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await syncNow(page)
+  await second.getByRole('link', { name: 'Retour aux notes' }).click()
+  for (const device of [page, second]) {
+    await expect(noteLink(device, 'Gardée')).toBeVisible()
+    await expect(noteLink(device, 'Supprimée')).toHaveCount(0)
+  }
+
+  // Le coffre réuni peut encore changer de chiffrement.
+  await settings(page)
+  await page.getByRole('button', { name: 'Ne plus chiffrer' }).click()
+  await page.getByRole('button', { name: 'Enlever le chiffrement' }).click()
+  await expect(page.getByText('Chiffrement enlevé.')).toBeVisible()
   await server.stop()
 })
 

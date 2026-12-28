@@ -18,6 +18,8 @@ interface HeaderBase {
   updatedAt: number
   /** Coffres dont celui-ci a pris la suite : les appareils restés sur eux savent quoi dire. */
   replaces?: string[]
+  /** Coffres dont les notes ont rejoint celui-ci : leurs autres appareils peuvent suivre. */
+  absorbed?: string[]
 }
 
 export interface PlainHeader extends HeaderBase {
