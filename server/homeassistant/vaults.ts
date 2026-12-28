@@ -22,7 +22,7 @@ export const MAIN_VAULT = ''
 export async function loadMainAccess(folder: string) {
   const access = await loadAccess(folder)
   const guests = new GuestVaults(folder)
-  const discarded = await guests.repairMain(access.fingerprint, access.token === null)
+  const discarded = await guests.repairMain(access.fingerprint)
   return discarded ? createAccess(folder) : access
 }
 
@@ -58,8 +58,10 @@ export class Vaults {
     // nouveau lien les ouvrirait. Et ce lien n'est créé qu'une fois les notes parties.
     await this.server.whileStopped(async () => {
       const installNewLink = await prepareAccess(this.folder)
-      await this.guests.discardMain(this.access.fingerprint, this.access.token === null)
-      this.access = await installNewLink()
+      const { fingerprint, token } = this.access
+      await this.guests.discardMain(fingerprint, token === null, async () => {
+        this.access = await installNewLink()
+      })
     })
   }
 

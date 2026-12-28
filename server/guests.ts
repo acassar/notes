@@ -141,36 +141,38 @@ export class GuestVaults {
   }
 
   /**
-   * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien. Le serveur doit être
-   * arrêté. Le départ des notes décide de tout : coupé avant, rien n'est supprimé ; coupé après,
-   * `repairMain` termine. En cas d'erreur, tout revient en place.
+   * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien, que `replaceLink`
+   * remplace à la fin. Le serveur doit être arrêté. Si une étape échoue, tout revient en place ; si
+   * tout est coupé net, `repairMain` s'en charge.
    */
-  discardMain(fingerprint: string, masked: boolean) {
+  discardMain(fingerprint: string, masked: boolean, replaceLink: () => Promise<void>) {
     return this.inTurn(async () => {
       if (!FINGERPRINT.test(fingerprint)) throw new Error('Fichier « jeton » abîmé.')
       const target = join(this.trashFolder, fingerprint)
-      await mkdir(join(target, 'historique'), { recursive: true })
+      await mkdir(this.trashFolder, { recursive: true })
       await this.forgetAge(fingerprint)
-      // Avant les notes : à aucun moment elles ne sont là sans leur protection.
-      if (masked) await writeFile(join(target, MASKED), '', { flush: true })
-      await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
-      await syncFolder(target)
-      await syncFolder(this.trashFolder)
-      const from = join(this.root, 'notes.coffre')
-      const to = join(target, 'notes.coffre')
-      const leaving = await exists(from)
-      if (leaving && (await exists(to))) throw new Error('Des notes attendent déjà à cette place.')
+      // Reste d'une suppression ratée : à part, plutôt qu'écrasé.
+      if (await exists(target))
+        await rename(target, join(this.trashFolder, randomBytes(32).toString('hex')))
+      const undo: (() => Promise<void>)[] = [() => rm(target, { recursive: true, force: true })]
+      const send = async (entry: string) => {
+        const from = join(this.root, entry)
+        if (!(await exists(from))) return
+        await this.move(from, join(target, entry))
+        undo.push(() => this.move(join(target, entry), from))
+      }
       try {
-        if (leaving) await rename(from, to)
-        await syncFolder(target)
-        await syncFolder(this.root)
-        await this.moveHistory(this.root, target)
+        await mkdir(target)
+        // Avant les notes : à aucun moment elles ne sont là sans leur protection.
+        if (masked) await writeFile(join(target, MASKED), '', { flush: true })
+        await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
+        // Les notes en dernier : tant qu'elles sont là, rien n'est supprimé.
+        await send('historique')
+        await send('notes.coffre')
+        await replaceLink()
       } catch (error) {
-        // Sinon, l'ancien lien rouvrirait un coffre vide, où les appareils renverraient leurs notes.
-        if (leaving) {
-          await rename(to, from)
-          await this.moveHistory(target, this.root)
-        }
+        // L'ancien lien rouvrirait sinon un coffre vide, où les appareils renverraient leurs notes.
+        for (const step of undo.toReversed()) await step()
         throw error
       }
     })
@@ -178,34 +180,29 @@ export class GuestVaults {
 
   /**
    * Au démarrage, avant de lancer le serveur : règle une suppression du coffre principal coupée net.
-   * Rend vrai si elle est maintenant faite, et qu'il faut donc un nouveau lien.
+   * Rend vrai si les notes étaient parties, et qu'il ne manque donc qu'un nouveau lien.
    */
-  async repairMain(fingerprint: string, masked: boolean) {
+  async repairMain(fingerprint: string) {
     // Un fichier « jeton » abîmé désignerait la corbeille entière.
     if (!FINGERPRINT.test(fingerprint)) return false
     const target = join(this.trashFolder, fingerprint)
     if (!(await exists(target))) return false
-    if (await exists(join(target, 'notes.coffre'))) {
-      if (await exists(join(this.root, 'notes.coffre'))) return false
-      // Un reste d'historique ne doit pas empêcher de démarrer, ni garder l'ancien lien.
-      await this.discardMain(fingerprint, masked).catch((error) =>
-        console.error('Corbeille :', error),
-      )
-      return true
-    }
-    // Les notes ne sont pas parties : reste une place vide dans la corbeille.
-    if (!(await entriesOf(join(target, 'historique'))).length) {
-      await rm(target, { recursive: true })
-      await this.forgetAge(fingerprint)
+    if (await exists(join(target, 'notes.coffre')))
+      return !(await exists(join(this.root, 'notes.coffre')))
+    try {
+      // Le serveur recrée ce dossier en démarrant : s'il manque, c'est que la coupure vient d'avoir lieu.
+      const history = join(target, 'historique')
+      if ((await exists(history)) && !(await exists(join(this.root, 'historique'))))
+        await this.move(history, join(this.root, 'historique'))
+      if (!(await entriesOf(history)).length) {
+        await rm(target, { recursive: true })
+        await this.forgetAge(fingerprint)
+      }
+    } catch (error) {
+      // Le coffre est en place : ce reste ne doit pas empêcher de démarrer.
+      console.error('Corbeille :', error)
     }
     return false
-  }
-
-  private async moveHistory(from: string, to: string) {
-    for (const version of await entriesOf(join(from, 'historique')))
-      await rename(join(from, 'historique', version), join(to, 'historique', version))
-    await syncFolder(join(to, 'historique'))
-    await syncFolder(join(from, 'historique'))
   }
 
   /** Remet un coffre en place, avec le même lien. Rend son nom, changé s'il a été repris. */
