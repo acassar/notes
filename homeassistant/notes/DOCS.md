@@ -51,9 +51,12 @@ Sur la page de l'add-on, sous le nom du coffre : « Gérer », puis « Supprimer
 - Son lien cesse aussitôt de marcher. Les notes déjà présentes sur les appareils de la personne y
   restent, mais ne se synchronisent plus.
 - Le coffre attend 30 jours dans la « Corbeille », en bas de la page. « Restaurer » lui rend ses notes,
-  ses anciennes versions et son lien. Passé ce délai, il est effacé pour de bon.
-- En attendant, il occupe toujours sa place sur le disque et dans les sauvegardes de Home Assistant. Les
-  sauvegardes déjà faites le gardent, même après les 30 jours.
+  ses anciennes versions et son lien. Passé ce délai, il est effacé pour de bon. Seul compte le temps où
+  l'add-on est en marche.
+- En attendant, il occupe toujours sa place sur le disque et dans les sauvegardes de Home Assistant.
+  « Effacer maintenant… » le retire sans attendre, et sans retour possible.
+- Les sauvegardes de Home Assistant déjà faites le gardent. En restaurer une le ramène, dans la
+  corbeille s'il y était, avec les jours qu'il lui restait alors.
 
 Ton propre coffre, celui du premier lien de la page, ne se supprime pas ainsi.
 

@@ -33,12 +33,16 @@ export class Vaults {
     return this.guests.discard(folder)
   }
 
-  restore(vault: Pick<GuestVault, 'folder' | 'name'>) {
-    return this.guests.restore(vault)
+  restore(id: string) {
+    return this.guests.restore(id)
   }
 
-  emptyTrash() {
-    return this.guests.emptyTrash()
+  erase(id: string) {
+    return this.guests.erase(id)
+  }
+
+  ageTrash() {
+    return this.guests.ageTrash()
   }
 
   add(name: string) {

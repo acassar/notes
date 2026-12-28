@@ -35,6 +35,16 @@ export function outdated(names: string[]) {
   return newestFirst.filter((name) => !kept.has(name))
 }
 
+/** Sans cela, une coupure de courant pourrait annuler un renommage déjà confirmé. */
+export async function syncFolder(path: string) {
+  try {
+    const folder = await open(path)
+    await folder.sync().finally(() => folder.close())
+  } catch {
+    // Certains systèmes ne savent pas le faire sur un dossier : son contenu, lui, est bien écrit.
+  }
+}
+
 /** Un coffre dans un dossier : `notes.coffre`, et ses versions passées dans `historique/`. */
 export class VaultStorage {
   private readonly folder: string
@@ -174,20 +184,10 @@ export class VaultStorage {
         await file.close()
       }
       await rename(temporary, path)
-      await this.syncFolder(dirname(path))
+      await syncFolder(dirname(path))
     } catch (error) {
       await rm(temporary, { force: true })
       throw error
-    }
-  }
-
-  /** Sans cela, une coupure de courant pourrait annuler un renommage déjà confirmé à l'appareil. */
-  private async syncFolder(path: string) {
-    try {
-      const folder = await open(path)
-      await folder.sync().finally(() => folder.close())
-    } catch {
-      // Certains systèmes ne savent pas le faire sur un dossier : le coffre, lui, est bien écrit.
     }
   }
 }

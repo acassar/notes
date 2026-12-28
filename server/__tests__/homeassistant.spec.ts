@@ -164,12 +164,12 @@ describe("page de l'add-on", () => {
     expect(await post(url, { action: 'confirmer', coffre: vault })).toContain('Recommence')
 
     const [trashed] = await guests.trash()
-    expect(await post(url, { action: 'restaurer', coffre: trashed!.folder })).toContain('restauré')
+    expect(await post(url, { action: 'restaurer', coffre: trashed!.id })).toContain('restauré')
     const restored = (await guests.find(token))!
     expect((await restored.read())!.toString()).toBe('contenu')
     expect(await readdir(join(folder, vault, 'historique'))).toHaveLength(1)
     expect(await guests.trash()).toEqual([])
-    expect(await post(url, { action: 'restaurer', coffre: trashed!.folder })).toContain(
+    expect(await post(url, { action: 'restaurer', coffre: trashed!.id })).toContain(
       'plus dans la corbeille',
     )
   })
@@ -188,28 +188,40 @@ describe("page de l'add-on", () => {
     await post(url, { action: 'confirmer', coffre: (await guests.list())[0]!.folder })
     await add(url, 'camille')
     const [trashed] = await guests.trash()
-    await post(url, { action: 'restaurer', coffre: trashed!.folder })
+    await post(url, { action: 'restaurer', coffre: trashed!.id })
     expect((await guests.list()).map(({ name }) => name)).toEqual(['camille', 'Camille (2)'])
   })
 
-  it('efface pour de bon ce qui a passé son délai, et rien avant', async () => {
+  it('efface après 30 jours en corbeille, comptés heure par heure', async () => {
     const url = await open()
-    const age = async (name: string, days: number) => {
+    const trash = join(folder, 'corbeille')
+    const discarded = async (name: string, hours: number) => {
       await add(url, name)
-      const [vault] = await guests.list()
-      await guests.discard(vault!.folder)
-      const id = vault!.folder.split('/')[1]!
-      const trash = join(folder, 'corbeille')
-      const entry = (await readdir(trash)).find((other) => other.endsWith(id))!
-      await rename(join(trash, entry), join(trash, `${Date.now() - days * 86_400_000}_${id}`))
+      const id = (await guests.list())[0]!.folder.split('/')[1]!
+      await guests.discard(id)
+      await rename(join(trash, `${id}_0`), join(trash, `${id}_${hours}`))
     }
-    await age('Récent', TRASH_DAYS - 1)
-    await age('Ancien', TRASH_DAYS + 1)
-    // Déjà hors de portée, même si l'effacement n'est pas encore passé.
-    expect((await guests.trash()).map(({ name }) => name)).toEqual(['Récent'])
-    await guests.emptyTrash()
-    expect(await readdir(join(folder, 'corbeille'))).toHaveLength(1)
-    expect((await guests.trash()).map(({ name }) => name)).toEqual(['Récent'])
+    await discarded('Récent', 0)
+    await discarded('Ancien', TRASH_DAYS * 24 - 2)
+    const names = async () => (await guests.trash()).map(({ name }) => name)
+    await guests.ageTrash()
+    expect(await names()).toEqual(['Ancien', 'Récent'])
+    await guests.ageTrash()
+    expect(await names()).toEqual(['Récent'])
+    expect(await readdir(trash)).toEqual([expect.stringMatching(/_2$/)])
+  })
+
+  it('efface tout de suite un coffre de la corbeille, après confirmation', async () => {
+    const url = await open()
+    await add(url, 'Camille')
+    await guests.discard((await guests.list())[0]!.folder)
+    const { id } = (await guests.trash())[0]!
+    expect(await post(url, { action: 'effacer-definitif', coffre: id })).toContain('« Camille » ?')
+    expect(await guests.trash()).toHaveLength(1)
+    await post(url, { action: 'confirmer-definitif', coffre: '../coffres' })
+    expect(await post(url, { action: 'confirmer-definitif', coffre: id })).toContain('» effacé')
+    expect(await readdir(join(folder, 'corbeille'))).toEqual([])
+    expect(await post(url, { action: 'restaurer', coffre: id })).toContain('plus dans la corbeille')
   })
 
   it("n'ouvre pas de coffre tant que l'adresse n'est pas connue", async () => {

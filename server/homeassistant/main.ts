@@ -22,7 +22,7 @@ const { HOME_ASSISTANT_DATA = '/data', INGRESS_ADDRESS = '172.30.32.2' } = proce
 const PAGE_PORT = 8099
 const SYNC_PORT = 8080
 const REFRESH_EVERY = 3000
-const EMPTY_TRASH_EVERY = 60 * 60_000
+const HOUR = 60 * 60_000
 
 const vaultFolder = join(HOME_ASSISTANT_DATA, 'notes')
 const tailscaleFolder = join(HOME_ASSISTANT_DATA, 'tailscale')
@@ -71,10 +71,7 @@ async function follow() {
 }
 void follow()
 
-const emptyTrash = () =>
-  vaults.emptyTrash().catch((error) => console.error('Corbeille non vidée :', error))
-void emptyTrash()
-setInterval(emptyTrash, EMPTY_TRASH_EVERY)
+setInterval(() => vaults.ageTrash().catch((error) => console.error('Corbeille :', error)), HOUR)
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const)
   process.once(signal, async () => {
