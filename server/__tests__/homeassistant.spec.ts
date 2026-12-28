@@ -321,16 +321,42 @@ describe("page de l'add-on", () => {
         await writeFile(join(trashed(), 'nom'), 'Ancien coffre principal')
       })
 
-      it('avant le départ des notes, garde tout, même l’historique déjà déplacé', async () => {
-        await rename(
-          join(folder, 'historique', '1.coffre'),
-          join(trashed(), 'historique', '1.coffre'),
-        )
+      it('avant le départ des notes, ne supprime rien et ne laisse rien dans la corbeille', async () => {
         await writeFile(join(folder, 'corbeille', `${id}_5`), '')
         expect((await loadMainAccess(folder)).token).toBe(MAIN)
         expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
         expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
         expect(await readdir(join(folder, 'corbeille'))).toEqual([])
+      })
+
+      it('n’efface pas un historique resté seul dans la corbeille', async () => {
+        await writeFile(join(trashed(), 'historique', '0.coffre'), 'ancien')
+        expect((await loadMainAccess(folder)).token).toBe(MAIN)
+        expect(await readdir(join(trashed(), 'historique'))).toEqual(['0.coffre'])
+      })
+
+      it('ne vide pas la corbeille si le jeton est abîmé', async () => {
+        await writeFile(join(folder, 'jeton'), 'sha256:')
+        await loadMainAccess(folder)
+        expect(await readdir(join(folder, 'corbeille'))).toEqual([id])
+        await expect(guests.discardMain('', true)).rejects.toThrow('abîmé')
+        expect(await readdir(join(folder, 'corbeille'))).toEqual([id])
+      })
+
+      it('remet tout en place si l’historique ne peut pas partir', async () => {
+        await writeFile(join(folder, 'historique', '2.coffre'), 'ancien')
+        // Un dossier non vide à cette place : le renommage échoue.
+        await mkdir(join(trashed(), 'historique', '2.coffre', 'x'), { recursive: true })
+        await expect(guests.discardMain(id, false)).rejects.toThrow('2.coffre')
+        expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
+        expect(await readdir(join(folder, 'historique'))).toContain('1.coffre')
+      })
+
+      it('n’écrase jamais des notes déjà dans la corbeille', async () => {
+        await writeFile(join(trashed(), 'notes.coffre'), 'premier')
+        await expect(guests.discardMain(id, false)).rejects.toThrow('attendent déjà')
+        expect(await readFile(join(trashed(), 'notes.coffre'), 'utf8')).toBe('premier')
+        expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
       })
 
       it('après leur départ, finit au démarrage suivant, avec l’historique', async () => {

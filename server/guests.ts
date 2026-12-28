@@ -23,6 +23,7 @@ export const TRASH_DAYS = 30
 const TRASH_HOURS = TRASH_DAYS * 24
 const HOUR = 60 * 60_000
 const ERASING = '.efface'
+const FINGERPRINT = /^[0-9a-f]{64}$/
 /** Fichier vide : le lien de ce coffre avait été masqué, et doit rester inconnu de qui l'héberge. */
 const MASKED = 'masque'
 const FORMER_MAIN = 'Ancien coffre principal'
@@ -142,10 +143,11 @@ export class GuestVaults {
   /**
    * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien. Le serveur doit être
    * arrêté. Le départ des notes décide de tout : coupé avant, rien n'est supprimé ; coupé après,
-   * `repairMain` termine.
+   * `repairMain` termine. En cas d'erreur, tout revient en place.
    */
   discardMain(fingerprint: string, masked: boolean) {
     return this.inTurn(async () => {
+      if (!FINGERPRINT.test(fingerprint)) throw new Error('Fichier « jeton » abîmé.')
       const target = join(this.trashFolder, fingerprint)
       await mkdir(join(target, 'historique'), { recursive: true })
       await this.forgetAge(fingerprint)
@@ -154,12 +156,23 @@ export class GuestVaults {
       await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
       await syncFolder(target)
       await syncFolder(this.trashFolder)
-      await rename(join(this.root, 'notes.coffre'), join(target, 'notes.coffre')).catch((error) => {
-        if (!isMissing(error)) throw error
-      })
-      await syncFolder(target)
-      await syncFolder(this.root)
-      await this.moveHistory(this.root, target)
+      const from = join(this.root, 'notes.coffre')
+      const to = join(target, 'notes.coffre')
+      const leaving = await exists(from)
+      if (leaving && (await exists(to))) throw new Error('Des notes attendent déjà à cette place.')
+      try {
+        if (leaving) await rename(from, to)
+        await syncFolder(target)
+        await syncFolder(this.root)
+        await this.moveHistory(this.root, target)
+      } catch (error) {
+        // Sinon, l'ancien lien rouvrirait un coffre vide, où les appareils renverraient leurs notes.
+        if (leaving) {
+          await rename(to, from)
+          await this.moveHistory(target, this.root)
+        }
+        throw error
+      }
     })
   }
 
@@ -168,19 +181,23 @@ export class GuestVaults {
    * Rend vrai si elle est maintenant faite, et qu'il faut donc un nouveau lien.
    */
   async repairMain(fingerprint: string, masked: boolean) {
+    // Un fichier « jeton » abîmé désignerait la corbeille entière.
+    if (!FINGERPRINT.test(fingerprint)) return false
     const target = join(this.trashFolder, fingerprint)
     if (!(await exists(target))) return false
     if (await exists(join(target, 'notes.coffre'))) {
       if (await exists(join(this.root, 'notes.coffre'))) return false
-      await this.discardMain(fingerprint, masked)
+      // Un reste d'historique ne doit pas empêcher de démarrer, ni garder l'ancien lien.
+      await this.discardMain(fingerprint, masked).catch((error) =>
+        console.error('Corbeille :', error),
+      )
       return true
     }
-    // Les notes ne sont pas parties. La version 1.3.0 déplaçait l'historique avant elles : il
-    // disparaîtrait avec la corbeille.
-    await mkdir(join(this.root, 'historique'), { recursive: true })
-    await this.moveHistory(target, this.root)
-    await rm(target, { recursive: true })
-    await this.forgetAge(fingerprint)
+    // Les notes ne sont pas parties : reste une place vide dans la corbeille.
+    if (!(await entriesOf(join(target, 'historique'))).length) {
+      await rm(target, { recursive: true })
+      await this.forgetAge(fingerprint)
+    }
     return false
   }
 
@@ -283,7 +300,7 @@ export class GuestVaults {
   private async trashed() {
     const entries = await entriesOf(this.trashFolder)
     return entries
-      .filter((entry) => /^[0-9a-f]{64}$/.test(entry))
+      .filter((entry) => FINGERPRINT.test(entry))
       .map((id) => {
         const age = entries.find((entry) => entry.startsWith(`${id}_`))
         return { id, hours: Number(age?.split('_')[1] ?? 0), folder: `corbeille/${id}` }
@@ -305,7 +322,7 @@ export class GuestVaults {
 
   async list(): Promise<GuestVault[]> {
     const vaults = (await entriesOf(this.folder))
-      .filter((id) => /^[0-9a-f]{64}$/.test(id))
+      .filter((id) => FINGERPRINT.test(id))
       .map((id) => this.describe(`coffres/${id}`))
     return (await Promise.all(vaults)).toSorted((a, b) => a.name.localeCompare(b.name, 'fr'))
   }
