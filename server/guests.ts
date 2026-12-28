@@ -163,6 +163,9 @@ export class GuestVaults {
       }
       try {
         await mkdir(target)
+        // Une coupure ne doit pas garder le départ des notes en oubliant leur destination.
+        await syncFolder(this.trashFolder)
+        await syncFolder(this.root)
         // Avant les notes : à aucun moment elles ne sont là sans leur protection.
         if (masked) await writeFile(join(target, MASKED), '', { flush: true })
         await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
