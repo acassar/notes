@@ -275,19 +275,26 @@ async function enableFingerprint() {
   fingerprintProblem.value = ''
   const passphrase = await askText({
     title: "Déverrouiller par l'empreinte ?",
-    message:
-      "Ton appareil va enregistrer une clé d'accès « Notes » : ne la supprime pas de ton gestionnaire de mots de passe. Garde ta phrase secrète, elle servira encore, par exemple sur un nouvel appareil.",
+    message: 'Garde ta phrase secrète : elle servira encore, par exemple sur un nouvel appareil.',
     warnings: [
       "Selon l'appareil, le visage ou le code de l'écran marchent aussi : qui connaît ce code pourra lire tes notes.",
     ],
     label: 'Phrase secrète',
     type: 'password',
-    action: 'Activer',
+    action: 'Continuer',
   })
   if (!passphrase) return
   busy.value = true
   try {
-    await vault.enableFingerprint(passphrase)
+    const enable = await vault.prepareFingerprint(passphrase)
+    const sure = await confirmAction({
+      title: 'Phrase vérifiée',
+      message:
+        "Ton appareil va enregistrer une clé d'accès « Notes ». Ne la supprime pas de ton gestionnaire de mots de passe : c'est elle qui ouvrira tes notes.",
+      action: "Activer l'empreinte",
+    })
+    if (!sure) return
+    await enable()
     showToast('Empreinte activée.')
   } catch (error) {
     if (error instanceof WrongSecretError)

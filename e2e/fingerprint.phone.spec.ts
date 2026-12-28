@@ -33,8 +33,10 @@ async function openSettings(page: Page) {
 async function enable(page: Page, passphrase = PASSPHRASE) {
   await page.getByRole('button', { name: 'Déverrouiller par empreinte' }).click()
   await page.getByRole('dialog').getByLabel('Phrase secrète').fill(passphrase)
-  await page.getByRole('button', { name: 'Activer', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Continuer' }).click()
 }
+
+const confirm = (page: Page) => page.getByRole('button', { name: "Activer l'empreinte" }).click()
 
 const useFingerprint = (page: Page) => page.getByRole('button', { name: "Utiliser l'empreinte" })
 
@@ -50,15 +52,21 @@ test("l'empreinte ouvre le coffre, et la phrase secrète aussi", async ({ page }
   await enable(page, 'mauvaise phrase')
   await expect(page.getByRole('alert')).toContainText("Ce n'est pas la bonne phrase")
   await enable(page)
+  await confirm(page)
   await expect(page.getByRole('button', { name: "Ne plus utiliser l'empreinte" })).toBeVisible()
   // Rester déverrouillé laisserait la clé sans protection sur l'appareil.
   await expect(page.getByLabel('Rester déverrouillé sur cet appareil')).not.toBeChecked()
 
   await page.goto('/')
+  await page.getByLabel('Rester déverrouillé ici').check()
   await useFingerprint(page).click()
   await expect(noteLink(page, 'Poche')).toBeVisible()
 
+  // Resté déverrouillé, comme demandé, jusqu'au verrouillage à la main.
   await page.reload()
+  await expect(noteLink(page, 'Poche')).toBeVisible()
+  await page.getByRole('button', { name: 'Menu' }).click()
+  await page.getByRole('button', { name: 'Verrouiller' }).click()
   await reader.recognize(false)
   await useFingerprint(page).click()
   await expect(page.getByRole('alert')).toContainText("n'a pas été reconnue")
@@ -75,11 +83,46 @@ test("sans l'extension PRF, rien n'est activé", async ({ page }) => {
   await createVault(page)
   await openSettings(page)
   await enable(page)
+  await confirm(page)
   await expect(page.getByRole('alert')).toContainText('ne sait pas protéger le coffre')
   await expect(page.getByRole('button', { name: 'Déverrouiller par empreinte' })).toBeVisible()
   await page.goto('/')
   await expect(page.getByLabel('Phrase secrète')).toBeVisible()
   await expect(useFingerprint(page)).toBeHidden()
+})
+
+test("un autre onglet a pris la main pendant l'activation : elle n'enregistre rien", async ({
+  page,
+  context,
+}) => {
+  await addReader(page)
+  await createVault(page)
+  await openSettings(page)
+  // La demande d'empreinte reste ouverte jusqu'à ce qu'on la libère.
+  await page.evaluate(() => {
+    const create = navigator.credentials.create.bind(navigator.credentials)
+    navigator.credentials.create = async (options) => {
+      await new Promise((resolve) => Object.assign(window, { answer: resolve }))
+      return create(options)
+    }
+  })
+  await enable(page)
+  await confirm(page)
+  await page.waitForFunction(() => 'answer' in window)
+
+  const second = await context.newPage()
+  await second.goto('/')
+  await second.getByRole('button', { name: 'Continuer ici' }).click()
+  await second.getByLabel('Rester déverrouillé ici').check()
+  await unlock(second)
+  await expect(second.getByRole('heading', { name: 'Toutes les notes' })).toBeVisible()
+
+  await page.bringToFront()
+  const logged = page.waitForEvent('console', (message) => message.text().includes('a changé'))
+  await page.evaluate(() => (window as unknown as { answer: () => void }).answer())
+  await logged
+  await second.reload()
+  await expect(second.getByRole('heading', { name: 'Toutes les notes' })).toBeVisible()
 })
 
 test("sans lecteur d'empreinte, l'option n'est pas proposée", async ({ page }) => {

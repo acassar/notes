@@ -44,7 +44,7 @@ const unlock = () =>
 const unlockWithFingerprint = () =>
   attempt(async () => {
     try {
-      await vault.unlockWithFingerprint()
+      await vault.unlockWithFingerprint(remember.value)
     } catch (error) {
       if (!(error instanceof NoSecretError)) throw error
       problem.value = "L'empreinte n'ouvre plus ce coffre. Utilise ta phrase secrète."
