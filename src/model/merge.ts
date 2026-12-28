@@ -38,7 +38,7 @@ function stable(value: unknown): string {
   )
 }
 
-const textOf = (note: Note) => stable([note.title, note.doc])
+export const textOf = (note: Note) => stable([note.title, note.doc])
 
 function pickWinner(a: Item, b: Item): [winner: Item, loser: Item] {
   // Une suppression ne l'emporte jamais sur une modification faite en parallèle.
@@ -48,7 +48,7 @@ function pickWinner(a: Item, b: Item): [winner: Item, loser: Item] {
   return stable(a) > stable(b) ? [a, b] : [b, a]
 }
 
-function conflictCopy(loser: Note): Note {
+export function conflictCopy(loser: Note): Note {
   const origin = Object.entries(loser.versions)
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([device, count]) => `${device}.${count}`)

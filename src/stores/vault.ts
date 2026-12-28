@@ -18,7 +18,7 @@ import {
   type VaultKey,
 } from '@/crypto/vault'
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
-import { joinVersions, mergeItems } from '@/model/merge'
+import { conflictCopy, joinVersions, mergeItems, textOf } from '@/model/merge'
 import { pictureIds } from '@/model/text'
 import {
   database,
@@ -560,12 +560,17 @@ export const useVaultStore = defineStore('vault', () => {
       items.set(copy.id, copy)
       unsent.add(copy.id)
     }
+    // Les dernières frappes d'abord : l'éditeur affichera ensuite ce qui est rangé ici.
+    if (kept.length) flushEditors()
     for (const [before, after] of kept) {
       const now = items.get(before.id)!
       // Modifié pendant la conversion : cette frappe-là doit l'emporter aussi.
       if (now !== before) {
         const versions = joinVersions(now.versions, after.versions)
         commit({ ...now, versions: bump({ ...now, versions }).versions })
+        // Le texte venu de l'autre coffre reste à côté, comme pour deux modifications en parallèle.
+        if (before.type === 'note' && after.type === 'note' && textOf(before) !== textOf(after))
+          commit(conflictCopy(after))
       } else {
         items.set(after.id, after)
         unsent.add(after.id)
