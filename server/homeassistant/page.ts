@@ -153,17 +153,24 @@ Pour l'éviter, ouvre le menu de la machine « notes » dans
 et choisis « Disable key expiry ».</p>`
 }
 
-const mainLink = ({ token, fingerprint }: Access, host: string) =>
+const maskLink = (
+  fingerprint: string,
+) => `<p>Range-le en lieu sûr, par exemple dans un gestionnaire de mots de
+passe, puis masque-le : cette page ne pourra plus le montrer. Si quelqu'un a pu le voir, ou si une
+sauvegarde de Home Assistant existe déjà, change-le d'abord dans « Gérer ».</p>
+<form method="post">
+  <input type="hidden" name="empreinte" value="${escape(fingerprint)}">
+  <button name="action" value="masquer">Je l'ai mis en lieu sûr, le masquer</button>
+</form>`
+
+const mainLink = ({ token, fingerprint }: Access, used: boolean, host: string) =>
   token
     ? `<p>Dans l'app, choisis « Sur un serveur » et colle ce lien. Il donne accès à ton coffre : garde-le pour
 toi. L'appareil doit être connecté à Tailscale pour synchroniser.</p>
 <details><summary>Afficher le lien</summary>${copyable(connectionLink(token, host))}</details>
-<p>Tant qu'il est ici, tout administrateur de Home Assistant peut le lire. Range-le en lieu sûr, par exemple
-dans un gestionnaire de mots de passe, puis masque-le : cette page ne pourra plus le montrer.</p>
-<form method="post">
-  <input type="hidden" name="empreinte" value="${escape(fingerprint)}">
-  <button name="action" value="masquer">Je l'ai mis en lieu sûr, le masquer</button>
-</form>
+<p>Tant qu'il est ici, tout administrateur de Home Assistant peut le lire.
+${used ? '' : 'Tu pourras le masquer une fois un premier appareil synchronisé.'}</p>
+${used ? maskLink(fingerprint) : ''}
 ${manage(MAIN_VAULT)}`
     : `<p>Il est masqué, et marche toujours. Pour brancher un autre appareil, reprends-le là où tu l'as rangé, ou
 dans les réglages de l'app sur un appareil déjà branché.</p>
@@ -172,6 +179,7 @@ ${manage(MAIN_VAULT, renewHidden)}`
 function ready(
   { host, expires }: Extract<Connection, { step: 'ready' }>,
   access: Access,
+  used: boolean,
   vaults: GuestVault[],
   trash: TrashedVault[],
   outcome?: Outcome,
@@ -179,7 +187,7 @@ function ready(
   return `${outcome ? show(outcome, host) : ''}
 ${expiryNotice(expires)}
 <h2>Ton lien de connexion</h2>
-${mainLink(access, host)}
+${mainLink(access, used, host)}
 <h2>Les autres coffres</h2>
 <p>Chaque personne a le sien, avec son propre lien. Il lui faut aussi un accès à la machine « notes »
 dans Tailscale.</p>
@@ -258,6 +266,8 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
     // Une page restée ouverte peut montrer un ancien lien : masquer le nouveau le perdrait.
     if (shown !== vaults.access.fingerprint)
       return { problem: 'Ton lien a changé depuis. Range le nouveau, puis recommence.' }
+    if (!(await vaults.mainVaultUsed()))
+      return { problem: "Synchronise d'abord un appareil : il gardera ton lien dans ses réglages." }
     await vaults.hideLink()
     return { done: "Ton lien est masqué. Il marche toujours dans l'app." }
   }
@@ -296,12 +306,12 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
       return { done: 'Anciennes versions effacées. Pense aux sauvegardes de Home Assistant.' }
     }
     if (action === 'renouveler') {
-      if (vault.folder === MAIN_VAULT && !(await vaults.mayRenewMain(form.get('lien') ?? '')))
+      if (vault.folder === MAIN_VAULT && !vaults.mayRenewMain(form.get('lien') ?? ''))
         return { problem: "Rien n'a changé : ce n'est pas le lien actuel de ton coffre." }
       const token = await vaults.renewLink(vault.folder)
       return vault.folder === MAIN_VAULT
         ? {
-            done: 'Ton lien a changé. Le nouveau marche dans quelques secondes. Range-le, puis masque-le.',
+            done: 'Ton lien a changé. Le nouveau marche dans quelques secondes. Il est visible ici tant que tu ne le masques pas.',
           }
         : { done: `Le lien de ${vault.name} a changé. ${SEND_NOW}`, token }
     }
@@ -334,7 +344,14 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
     const outcome = asked && !refused ? await applyInTurn(await formFrom(request)) : undefined
     const content =
       current.step === 'ready'
-        ? ready(current, vaults.access, await vaults.others(), await vaults.trash(), outcome)
+        ? ready(
+            current,
+            vaults.access,
+            await vaults.mainVaultUsed(),
+            await vaults.others(),
+            await vaults.trash(),
+            outcome,
+          )
         : `${refused ? NOT_NOW : ''}${setup(current)}`
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

@@ -138,6 +138,7 @@ describe("page de l'add-on", () => {
       post(url, { action: 'masquer', empreinte: fingerprintOf(token) })
     const renew = (url: string, lien?: string) =>
       post(url, { action: 'renouveler', coffre: '', ...(lien !== undefined && { lien }) })
+    beforeEach(() => writeFile(join(folder, 'notes.coffre'), 'contenu'))
     const mainToken = () => loadAccess(folder).then(({ token }) => token)
 
     it("ne laisse le lien ni sur la page ni sur le disque, et l'accepte toujours", async () => {
@@ -157,7 +158,7 @@ describe("page de l'add-on", () => {
       const vault = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/coffre`
       const status = async (bearer: string) =>
         (await fetch(vault, { headers: { Authorization: `Bearer ${bearer}` } })).status
-      expect(await status(MAIN)).toBe(404)
+      expect(await status(MAIN)).toBe(200)
       // L'empreinte, lisible dans une sauvegarde, n'ouvre rien.
       expect(await status(fingerprint)).toBe(401)
       expect(await status(`sha256:${fingerprint}`)).toBe(401)
@@ -167,7 +168,6 @@ describe("page de l'add-on", () => {
 
     it('ne change le lien que pour qui connaît l’actuel', async () => {
       const url = await open()
-      await writeFile(join(folder, 'notes.coffre'), 'contenu')
       await hide(url)
       for (const wrong of [undefined, '', 'b'.repeat(64), fingerprintOf(MAIN)])
         expect(await renew(url, wrong)).toContain('pas le lien actuel')
@@ -181,11 +181,12 @@ describe("page de l'add-on", () => {
       expect(restarts).toBe(1)
     })
 
-    it('laisse changer un lien perdu tant que le coffre est vide', async () => {
+    it('ne se masque pas avant qu’un appareil le connaisse', async () => {
+      await rm(join(folder, 'notes.coffre'))
       const url = await open()
-      await hide(url)
-      await renew(url)
-      expect(await mainToken()).not.toBeNull()
+      expect(await hide(url)).toContain('Synchronise d')
+      expect(await (await fetch(url)).text()).toContain(MAIN)
+      expect(await (await fetch(url)).text()).not.toContain('value="masquer"')
     })
 
     it('ne masque pas un nouveau lien depuis une page qui montre l’ancien', async () => {

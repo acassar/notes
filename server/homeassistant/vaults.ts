@@ -70,17 +70,15 @@ export class Vaults {
     this.access = await forgetToken(this.folder, this.access)
   }
 
-  /**
-   * Un nouveau lien ouvre le même coffre : une fois l'ancien masqué, il faut le connaître pour en
-   * changer. Sauf si le coffre est vide : un lien perdu avant de servir ne doit pas le condamner.
-   */
-  async mayRenewMain(currentLink: string) {
-    if (this.access.token || fingerprintOf(tokenIn(currentLink)) === this.access.fingerprint)
-      return true
-    return !(await this.mainVaultExists())
+  /** Un nouveau lien ouvre le même coffre : une fois l'ancien masqué, il faut le connaître. */
+  mayRenewMain(currentLink: string) {
+    return (
+      this.access.token !== null || fingerprintOf(tokenIn(currentLink)) === this.access.fingerprint
+    )
   }
 
-  private mainVaultExists() {
+  /** Vrai dès qu'un appareil y a envoyé des notes : il connaît donc le lien. */
+  mainVaultUsed() {
     return stat(join(this.folder, 'notes.coffre')).then(
       () => true,
       (error: NodeJS.ErrnoException) => {

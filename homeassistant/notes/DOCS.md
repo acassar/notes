@@ -39,9 +39,9 @@ connexion affiché par l'add-on. Fais de même sur les autres appareils, avec le
 
 ## Masquer ton lien
 
-La page de l'add-on est ouverte à tous les administrateurs de Home Assistant. Une fois ton lien rangé en
-lieu sûr, clique sur « Je l'ai mis en lieu sûr, le masquer ». Il marche toujours, mais le serveur n'en
-garde qu'une empreinte, qui ne permet pas de le retrouver.
+La page de l'add-on est ouverte à tous les administrateurs de Home Assistant. Une fois un premier
+appareil synchronisé et ton lien rangé en lieu sûr, clique sur « Je l'ai mis en lieu sûr, le masquer ».
+Il marche toujours, mais le serveur n'en garde qu'une empreinte, qui ne permet pas de le retrouver.
 
 - **Pour le revoir**, ouvre les réglages de l'app sur un appareil déjà branché.
 - **Pour en changer**, il faut coller le lien actuel. Le nouveau s'affiche jusqu'à ce que tu le masques.
@@ -99,6 +99,8 @@ encore le connaître.
 
 - Les coffres, leurs anciennes versions et l'identité Tailscale entrent dans les sauvegardes de Home
   Assistant. Restaurer une sauvegarde redonne la même adresse et les mêmes liens.
+  Si elle date d'avant que tu changes ou masques le tien, l'ancien lien marche et s'affiche de nouveau :
+  change-le, puis masque-le.
 - **Désinstaller l'add-on efface les coffres du serveur.** Si tu réinstalles sans restaurer, supprime
   d'abord l'ancienne machine « notes » dans Tailscale : sinon la nouvelle s'appellera « notes-1 » et
   l'adresse changera.
