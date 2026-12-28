@@ -25,6 +25,26 @@ export class Vaults {
     return this.guests.list()
   }
 
+  trash() {
+    return this.guests.trash()
+  }
+
+  discard(folder: string) {
+    return this.guests.discard(folder)
+  }
+
+  restore(id: string) {
+    return this.guests.restore(id)
+  }
+
+  erase(id: string) {
+    return this.guests.erase(id)
+  }
+
+  ageTrash() {
+    return this.guests.ageTrash()
+  }
+
   add(name: string) {
     return this.guests.add(name)
   }
