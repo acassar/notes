@@ -399,3 +399,142 @@ test('un autre coffre sur le même serveur, et son lien copié pour le prochain 
   await expect(page.getByText('il te faudra ton lien de connexion')).toBeVisible()
   await server.stop()
 })
+
+const connectTo = async (page: Page, link: string) => {
+  const address = page.getByLabel('Adresse du coffre sur le serveur')
+  if (!(await address.isVisible()))
+    await page.getByRole('button', { name: 'Brancher un serveur' }).click()
+  await address.fill(link)
+  await page.getByLabel("Jeton d'accès").focus()
+  await page.getByRole('button', { name: 'Brancher', exact: true }).click()
+}
+const OTHER_PASSPHRASE = 'girafe tambour nuage violet'
+
+test('un autre coffre déjà sur le serveur : les notes se réunissent, après accord', async ({
+  page,
+  browser,
+}) => {
+  const server = await startServer(TOKEN)
+  const link = `${server.url}#${TOKEN}`
+  await createVault(page)
+  await writeNote(page, 'Du serveur', 'arrivée avant')
+  await settings(page)
+  await connectTo(page, link)
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const before = await server.content()
+
+  const other = await (await browser.newContext()).newPage()
+  await createVault(other, OTHER_PASSPHRASE)
+  await writeNote(other, "De l'appareil", 'arrivée après')
+  await settings(other)
+  await other.getByLabel('Rester déverrouillé sur cet appareil').check()
+
+  // Renoncer, ou se tromper de phrase, ne change rien ni ici ni là-bas.
+  const dialog = other.getByRole('dialog')
+  await connectTo(other, link)
+  await expect(dialog.getByRole('note')).toContainText("Si ce coffre n'est pas à toi, annule")
+  await expect(dialog.getByRole('note')).toContainText('phrase secrète et la clé de secours')
+  await dialog.getByRole('button', { name: 'Annuler' }).click()
+  await expect(other.getByRole('alert')).toContainText("Rien n'a été mélangé.")
+  await connectTo(other, link)
+  await dialog.getByLabel('Phrase secrète de ce coffre').fill(OTHER_PASSPHRASE)
+  await dialog.getByRole('button', { name: 'Réunir' }).click()
+  await expect(other.getByRole('alert')).toContainText("Ce n'est pas la bonne phrase secrète.")
+  expect(await server.content()).toEqual(before)
+
+  await connectTo(other, link)
+  await dialog.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+  await dialog.getByRole('button', { name: 'Réunir' }).click()
+  await expect(other.getByText('Notes réunies.')).toBeVisible()
+  await expect(other.getByText('Tout est à jour')).toBeVisible()
+
+  // Après un redémarrage : toujours déverrouillé, puis la phrase du coffre rejoint.
+  await other.goto('/')
+  await expect(noteLink(other, 'Du serveur')).toBeVisible()
+  await expect(noteLink(other, "De l'appareil")).toBeVisible()
+  await other.getByRole('button', { name: 'Verrouiller' }).click()
+  await unlock(other)
+  await expect(other.locator('nav button.badge.ok')).toBeVisible()
+  await noteLink(other, "De l'appareil").click()
+  await expect(editorText(other)).toContainText('arrivée après')
+
+  await page.getByRole('link', { name: 'Retour aux notes' }).click()
+  await syncNow(page)
+  await expect(noteLink(page, "De l'appareil")).toBeVisible()
+  await expect(noteLink(page, 'Du serveur')).toBeVisible()
+  await server.stop()
+})
+
+test('réunir : des notes chiffrées ne rejoignent pas un coffre lisible, l’inverse les chiffre', async ({
+  page,
+  browser,
+}) => {
+  const server = await startServer(TOKEN)
+  const link = `${server.url}#${TOKEN}`
+  const plain = async (target: Page, title: string) => {
+    await target.goto('/')
+    await choosePlace(target, 'Sans chiffrement')
+    await target.getByRole('button', { name: 'Garder sur cet appareil' }).click()
+    await writeNote(target, title, 'motvisible')
+    await settings(target)
+  }
+  await plain(page, 'Lisible')
+  await connectTo(page, link)
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+  const before = await server.content()
+
+  const secret = await (await browser.newContext()).newPage()
+  await createVault(secret)
+  await writeNote(secret, 'Secrète', 'motcaché')
+  await settings(secret)
+  await connectTo(secret, link)
+  await expect(secret.getByRole('alert')).toContainText('elles ne sont pas chiffrées')
+  expect(await server.content()).toEqual(before)
+
+  // Deux coffres lisibles : une confirmation suffit.
+  const second = await (await browser.newContext()).newPage()
+  await plain(second, 'Autre lisible')
+  await connectTo(second, link)
+  await second.getByRole('dialog').getByRole('button', { name: 'Réunir' }).click()
+  await expect(second.getByText('Notes réunies.')).toBeVisible()
+  expect((await server.content())!.toString()).toContain('Autre lisible')
+
+  // Vers un coffre chiffré : ce qui était lisible ne l'est plus.
+  const encryptedLink = `${server.url}#${await server.addVault('Camille')}`
+  await connectTo(secret, encryptedLink)
+  await expect(secret.getByText('Tout est à jour')).toBeVisible()
+  const third = await (await browser.newContext()).newPage()
+  await plain(third, 'Bientôt chiffrée')
+  await connectTo(third, encryptedLink)
+  await third.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+  await third.getByRole('dialog').getByRole('button', { name: 'Réunir' }).click()
+  await expect(third.getByText('Notes réunies.')).toBeVisible()
+  await third.goto('/')
+  await unlock(third)
+  await expect(noteLink(third, 'Secrète')).toBeVisible()
+  await expect(noteLink(third, 'Bientôt chiffrée')).toBeVisible()
+  await server.stop()
+})
+
+test('réunir dans un fichier qui contient déjà un autre coffre', async ({ page, browser }) => {
+  await fakeFilePicker(page)
+  await createVault(page)
+  await writeNote(page, 'Du fichier', 'une')
+  await settings(page)
+  await page.getByRole('button', { name: 'Créer le fichier' }).click()
+  await expect(page.getByText('Tout est à jour')).toBeVisible()
+
+  const other = await (await browser.newContext()).newPage()
+  await fakeFilePicker(other)
+  await createVault(other, OTHER_PASSPHRASE)
+  await writeNote(other, "De l'appareil", 'deux')
+  await writeFile(other, await readFile(page))
+  await settings(other)
+  await other.getByRole('button', { name: 'Choisir un fichier existant' }).click()
+  await other.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+  await other.getByRole('dialog').getByRole('button', { name: 'Réunir' }).click()
+  await expect(other.getByText('Notes réunies.')).toBeVisible()
+  await other.getByRole('link', { name: 'Retour aux notes' }).click()
+  await expect(noteLink(other, 'Du fichier')).toBeVisible()
+  await expect(noteLink(other, "De l'appareil")).toBeVisible()
+})

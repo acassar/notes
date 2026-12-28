@@ -1,8 +1,8 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { showToast } from '@/composables/useToast'
-import { fromUtf8, utf8 } from '@/crypto/bytes'
-import { DamagedDataError, open, seal } from '@/crypto/vault'
+import { fromUtf8, utf8, type Bytes } from '@/crypto/bytes'
+import { DamagedDataError, open, seal, type VaultHeader, type VaultKey } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
 import {
   OtherVaultError,
@@ -66,7 +66,10 @@ export function explainSyncError(error: unknown): { status: SyncStatus; message:
         'Le chiffrement a été changé depuis un autre appareil. Enregistre une sauvegarde, puis efface les notes de cet appareil et rouvre-les.',
     }
   if (error instanceof OtherVaultError)
-    return { status: 'error', message: "C'est le coffre d'un autre jeu de notes." }
+    return {
+      status: 'error',
+      message: "Cet endroit contient un autre coffre. Rien n'a été mélangé.",
+    }
   if (error instanceof NotAVaultError)
     return { status: 'error', message: "Ce n'est pas un coffre de Notes." }
   if (error instanceof NewerFormatError)
@@ -75,6 +78,12 @@ export function explainSyncError(error: unknown): { status: SyncStatus; message:
   console.error(error)
   return { status: 'error', message: 'La synchro a échoué pour une raison inattendue.' }
 }
+
+type Place =
+  { kind: 'file'; handle: FileSystemFileHandle } | { kind: 'server'; server: ServerSettings }
+
+const providerFor = (place: Place): SyncProvider =>
+  place.kind === 'file' ? new FileProvider(place.handle) : new ServerProvider(place.server)
 
 export const useSyncStore = defineStore('sync', () => {
   const vault = useVaultStore()
@@ -97,6 +106,8 @@ export const useSyncStore = defineStore('sync', () => {
   })
   /** Le dernier branchement a échoué parce qu'il aurait rendu lisible une copie chiffrée. */
   const refusedToExpose = ref(false)
+  /** Le dernier branchement a échoué parce qu'il y a déjà un autre coffre à cet endroit. */
+  const foundOtherVault = ref(false)
   const kind = ref<StoredTarget['kind'] | null>(null)
   /** Nom du fichier ou adresse du serveur. */
   const place = ref('')
@@ -105,6 +116,9 @@ export const useSyncStore = defineStore('sync', () => {
   let provider: SyncProvider | null = null
   let handle: FileSystemFileHandle | null = null
   let server: ServerSettings | null = null
+  /** L'endroit de cet autre coffre, le temps de demander s'il faut le rejoindre. */
+  let otherPlace: Place | null = null
+  let lastError: unknown
   let running: Promise<void> | null = null
   let queued: Promise<void> | null = null
   let next: SyncOptions = {}
@@ -158,6 +172,7 @@ export const useSyncStore = defineStore('sync', () => {
       })
       .catch((error) => {
         if (engine !== current || error instanceof CancelledError) return
+        lastError = error
         const explained = explainSyncError(error)
         status.value = explained.status
         message.value = explained.message
@@ -167,6 +182,19 @@ export const useSyncStore = defineStore('sync', () => {
         if (running === mine) running = null
       })
     return (running = mine)
+  }
+
+  /** Rend le provider de cet endroit, sans encore rien synchroniser. */
+  function pointTo(chosen: Place): SyncProvider {
+    if (chosen.kind === 'file') {
+      handle = chosen.handle
+      place.value = chosen.handle.name
+    } else {
+      server = chosen.server
+      place.value = chosen.server.url
+    }
+    kind.value = chosen.kind
+    return providerFor(chosen)
   }
 
   function attach(chosen: SyncProvider, established: boolean) {
@@ -191,6 +219,8 @@ export const useSyncStore = defineStore('sync', () => {
     status.value = 'off'
     message.value = ''
     refusedToExpose.value = false
+    foundOtherVault.value = false
+    otherPlace = null
     lastSync.value = null
   }
 
@@ -212,34 +242,29 @@ export const useSyncStore = defineStore('sync', () => {
   async function connectFile(chosen: FileSystemFileHandle, established = false, expose = false) {
     detach()
     if (!(await askPermission(chosen))) return false
-    handle = chosen
-    kind.value = 'file'
-    place.value = chosen.name
-    attach(new FileProvider(chosen), established)
-    const mine = engine
-    await run({ full: true, expose })
-    return keepIfWorking(mine)
+    return connect({ kind: 'file', handle: chosen }, established, expose)
   }
 
   async function connectServer(settings: ServerSettings, established = false, expose = false) {
     detach()
-    server = settings
-    kind.value = 'server'
-    place.value = settings.url
-    attach(new ServerProvider(settings), established)
+    return connect({ kind: 'server', server: settings }, established, expose)
+  }
+
+  async function connect(chosen: Place, established: boolean, expose: boolean) {
+    attach(pointTo(chosen), established)
     const mine = engine
     await run({ full: true, expose })
-    return keepIfWorking(mine)
+    return keepIfWorking(mine, chosen)
   }
 
   /** De quoi brancher un autre appareil : à ne copier que sur demande. */
   const link = () => (server ? `${server.url}#${server.token}` : '')
 
   /** Un réglage n'est retenu que si la première synchro est passée. */
-  async function keepIfWorking(mine: SyncEngine | null) {
+  async function keepIfWorking(mine: SyncEngine | null, chosen: Place) {
     // Verrouillé ou débranché pendant l'attente : ne pas toucher à ce qui a été branché depuis.
     if (engine !== mine) return false
-    const failure = { status: status.value, message: message.value }
+    const failure = { status: status.value, message: message.value, error: lastError }
     if (failure.status === 'ok') {
       await setMeta('target', await currentTarget(vault.local().key))
       return true
@@ -248,7 +273,41 @@ export const useSyncStore = defineStore('sync', () => {
     await forgetTarget()
     message.value = failure.message
     refusedToExpose.value = failure.status === 'exposes'
+    if (failure.status === 'error' && failure.error instanceof OtherVaultError) {
+      foundOtherVault.value = true
+      otherPlace = chosen
+    }
     return false
+  }
+
+  /** Le contenu de l'autre coffre trouvé, encore chiffré s'il l'est. */
+  async function readOtherVault(): Promise<Bytes> {
+    const remote = await providerFor(otherPlace!).read()
+    if (remote.status !== 'data') throw new DamagedDataError()
+    return remote.bytes
+  }
+
+  /**
+   * Fait passer les notes d'ici dans l'autre coffre trouvé, puis synchronise. L'endroit est retenu
+   * avec la nouvelle clé : si la synchro n'aboutit pas tout de suite, elle reprendra toute seule.
+   */
+  async function joinOtherVault(header: VaultHeader, key: VaultKey) {
+    // Verrouillé pendant la question : la réponse ne vaut plus.
+    if (!otherPlace) return false
+    const chosen = otherPlace
+    detach()
+    const joined = (provider = pointTo(chosen))
+    try {
+      await vault.moveInto(header, key, currentTarget)
+    } catch (error) {
+      if (provider === joined) detach()
+      throw error
+    }
+    // Verrouillé entre-temps : la synchro partira au déverrouillage.
+    if (provider !== joined || closing) return false
+    attach(joined, true)
+    await run({ full: true })
+    return true
   }
 
   /** La copie distante va être remplacée : il faut d'abord avoir tout ce qu'elle contient. */
@@ -304,17 +363,12 @@ export const useSyncStore = defineStore('sync', () => {
     if (!target || engine) return
     lastSync.value = (await getMeta('lastSync')) ?? null
     kind.value = target.kind
-    if (target.kind === 'file') {
-      handle = target.handle
-      place.value = target.handle.name
-      attach(new FileProvider(target.handle), true)
-    } else {
+    if (target.kind === 'file') attach(pointTo(target), true)
+    else {
       const settings = JSON.parse(
         fromUtf8(await open(vault.local().key, target.sealed, 'serveur')),
       ) as ServerSettings
-      server = settings
-      place.value = settings.url
-      attach(new ServerProvider(settings), true)
+      attach(pointTo({ kind: 'server', server: settings }), true)
     }
     await run({ full: true })
   }
@@ -376,6 +430,9 @@ export const useSyncStore = defineStore('sync', () => {
     connectFile,
     connectServer,
     refusedToExpose,
+    foundOtherVault,
+    readOtherVault,
+    joinOtherVault,
     prepareSwitch,
     switchVault,
     disconnect,

@@ -11,6 +11,8 @@ watch(currentDialog, async (request) => {
   await nextTick()
   dialog.value?.showModal()
   dialog.value?.querySelector('input')?.select()
+  // Sur un petit écran, le champ sélectionné ferait défiler les avertissements hors de vue.
+  if (request.warnings) dialog.value?.scrollTo(0, 0)
 })
 
 function answer(value: string | null) {
@@ -33,6 +35,12 @@ function submit() {
     <form v-if="currentDialog" @submit.prevent="submit">
       <h2 id="dialog-title">{{ currentDialog.title }}</h2>
       <p v-if="currentDialog.message">{{ currentDialog.message }}</p>
+      <div v-if="currentDialog.warnings" class="warnings" role="note">
+        <strong>À savoir avant</strong>
+        <ul>
+          <li v-for="warning in currentDialog.warnings" :key="warning">{{ warning }}</li>
+        </ul>
+      </div>
       <label v-if="currentDialog.field" class="field">
         {{ currentDialog.field.label }}
         <input v-model="text" :type="currentDialog.field.type ?? 'text'" autocomplete="off" />
@@ -69,6 +77,21 @@ form {
 }
 h2 {
   font-size: 1.2rem;
+}
+.warnings {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 13%, var(--surface));
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.warnings ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
 }
 .actions {
   display: flex;

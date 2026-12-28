@@ -6,16 +6,16 @@ export const choosePlace = (page: Page, name: string) =>
   page.getByRole('listitem').getByRole('button', { name }).click()
 
 /** Rend la clé de secours affichée. */
-export async function createVault(page: Page) {
+export async function createVault(page: Page, passphrase = PASSPHRASE) {
   await page.goto('/')
   await choosePlace(page, 'Sur cet appareil')
-  return finishCreation(page)
+  return finishCreation(page, passphrase)
 }
 
 /** Depuis le choix de la phrase jusqu'aux notes. */
-export async function finishCreation(page: Page) {
-  await page.getByLabel('Phrase secrète').fill(PASSPHRASE)
-  await page.getByLabel('La même, encore une fois').fill(PASSPHRASE)
+export async function finishCreation(page: Page, passphrase = PASSPHRASE) {
+  await page.getByLabel('Phrase secrète').fill(passphrase)
+  await page.getByLabel('La même, encore une fois').fill(passphrase)
   await page.getByRole('button', { name: 'Chiffrer mes notes' }).click()
   const recoveryKey = (await page.locator('output').textContent())!.trim()
   await page.getByLabel("Je l'ai rangée en lieu sûr").check()
