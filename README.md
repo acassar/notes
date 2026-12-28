@@ -89,8 +89,8 @@ server/      serveur de synchro, sans dépendance, lancé tel quel par Node
 - **Sans chiffrement.** Même code, avec la valeur `NO_ENCRYPTION` à la place de la clé. Changer
   d'avis crée un nouveau coffre, qui remplace la copie synchronisée. Les autres appareils doivent
   alors rouvrir les notes.
-- **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre, les réglages d'Argon2id, la
-  taille. Sur l'appareil, en plus : le nombre d'éléments, leurs tailles,
+- **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre et de ceux qui l'ont
+  rejoint, les réglages d'Argon2id, la taille. Sur l'appareil, en plus : le nombre d'éléments, leurs tailles,
   lesquels attendent la synchro, et la date de la dernière.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
   même note sans se voir, la plus récente garde sa place et l'autre devient une « copie en conflit ».

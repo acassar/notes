@@ -66,6 +66,10 @@ const lineage = (header: VaultHeader) => [...forms(header), ...(header.absorbed 
 const related = (a: VaultHeader, b: VaultHeader) =>
   forms(b).some((id) => lineage(a).includes(id)) || forms(a).some((id) => lineage(b).includes(id))
 
+/** 0 : en place, 1 : à la corbeille, 2 : supprimé pour de bon. */
+const goneness = (item: Item) =>
+  item.type === 'deleted' ? 2 : item.type === 'note' && item.trashedAt !== null ? 1 : 0
+
 export const useVaultStore = defineStore('vault', () => {
   const status = ref<Status>('loading')
   const storageFailed = ref(false)
@@ -491,7 +495,7 @@ export const useVaultStore = defineStore('vault', () => {
     created: VaultHeader,
     nextKey: VaultKey,
     targetFor?: TargetFor,
-    /** Le contenu du coffre rejoint, si ce n'est pas un nouveau coffre. */
+    /** Présent si on rejoint un coffre existant : son contenu, ou rien s'il est déjà apparenté. */
     joining?: Item[],
   ) {
     // Verrouillé pendant l'attente : la mémoire est vide, convertir perdrait les notes.
@@ -512,7 +516,7 @@ export const useVaultStore = defineStore('vault', () => {
       : [...previousVaults, { vaultId: previous.vaultId, key: previousKey }].filter(
           (old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION,
         )
-    const kept = joining && !related(created, previous) ? keptFromBoth(joining) : []
+    const kept = keptFromBoth(joining ?? [])
     const replaced = new Map<Item, Item>(kept)
     const target = await targetFor?.(nextKey)
     const db = await database()
@@ -583,7 +587,8 @@ export const useVaultStore = defineStore('vault', () => {
   function moveInto(joined: VaultContent, joinedKey: VaultKey, targetFor: TargetFor) {
     // Enlever le chiffrement est un choix à part, jamais la conséquence d'un branchement.
     if (joinedKey === NO_ENCRYPTION && encrypted.value) throw new Error('Notes à garder chiffrées')
-    return replaceWith(absorbing(joined.header), joinedKey, targetFor, joined.items)
+    const theirs = related(joined.header, header.value!) ? [] : joined.items
+    return replaceWith(absorbing(joined.header), joinedKey, targetFor, theirs)
   }
 
   /** L'en-tête du coffre rejoint, qui retient que celui d'ici en fait maintenant partie. */
@@ -595,15 +600,15 @@ export const useVaultStore = defineStore('vault', () => {
   }
 
   /**
-   * Une suppression décidée dans un coffre ne vaut pas pour un autre sans rapport, qui peut avoir
-   * importé la même note : ce qui existe d'un côté ou de l'autre est gardé. Rend, pour chaque
-   * élément d'ici concerné, ce qui doit le remplacer.
+   * Une suppression, ou une mise à la corbeille, décidée dans un coffre ne vaut pas pour un autre
+   * sans rapport, qui peut avoir importé la même note : ce qui existe d'un côté ou de l'autre est
+   * gardé. Rend, pour chaque élément d'ici concerné, ce qui doit le remplacer.
    */
   function keptFromBoth(theirs: Item[]) {
     return theirs.flatMap((other): [Item, Item][] => {
       const ours = items.get(other.id)
-      if (!ours || (ours.type === 'deleted') === (other.type === 'deleted')) return []
-      const alive = ours.type === 'deleted' ? other : ours
+      if (!ours || goneness(ours) === goneness(other)) return []
+      const alive = goneness(ours) > goneness(other) ? other : ours
       // Au-dessus des deux : aucun numéro déjà utilisé ici ne doit resservir.
       const versions = joinVersions(ours.versions, other.versions)
       return [[ours, { ...alive, versions: bump({ ...alive, versions }).versions }]]
@@ -626,8 +631,14 @@ export const useVaultStore = defineStore('vault', () => {
         : deleteMeta('rememberedKey'),
     )
     queue = saved.catch(() => {})
-    await saved
-    remembered.value = value
+    try {
+      await saved
+      remembered.value = value
+    } catch (error) {
+      // La clé est peut-être encore là : ne pas laisser croire le contraire.
+      if (!value) remembered.value = !!(await getMeta('rememberedKey'))
+      throw error
+    }
   }
 
   async function unlock(passphrase: string, remember: boolean) {
