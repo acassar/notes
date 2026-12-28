@@ -1,22 +1,25 @@
 /** Les coffres du serveur, vus par la page de l'add-on : celui du propriétaire et ceux des autres. */
-import { readdir, rm } from 'node:fs/promises'
+import { readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GuestVaults, type GuestVault } from '../guests.ts'
-import { createToken } from '../token.ts'
+import { createAccess, fingerprintOf, forgetToken, type Access } from '../token.ts'
 
 /** Désigne le coffre du propriétaire ; les autres le sont par leur dossier. */
 export const MAIN_VAULT = ''
 
+/** Le jeton, collé seul ou à la fin du lien. */
+const tokenIn = (link: string) => link.trim().split('#').at(-1)!
+
 export class Vaults {
-  token: string
+  access: Access
   private readonly folder: string
   private readonly guests: GuestVaults
   private readonly onNewToken: () => void
 
   /** `onNewToken` : le serveur garde le jeton principal en mémoire, il faut le relancer. */
-  constructor(folder: string, token: string, onNewToken: () => void) {
+  constructor(folder: string, access: Access, onNewToken: () => void) {
     this.folder = folder
-    this.token = token
+    this.access = access
     this.guests = new GuestVaults(folder)
     this.onNewToken = onNewToken
   }
@@ -57,9 +60,32 @@ export class Vaults {
 
   async renewLink(folder: string) {
     if (folder !== MAIN_VAULT) return this.guests.renew(folder)
-    this.token = await createToken(this.folder)
+    this.access = await createAccess(this.folder)
     this.onNewToken()
-    return this.token
+    return this.access.token!
+  }
+
+  /** Le lien principal continue de marcher, mais ni la page ni une sauvegarde ne le donnent plus. */
+  async hideLink() {
+    this.access = await forgetToken(this.folder, this.access)
+  }
+
+  /** Un nouveau lien ouvre le même coffre : une fois l'ancien masqué, il faut le connaître. */
+  mayRenewMain(currentLink: string) {
+    return (
+      this.access.token !== null || fingerprintOf(tokenIn(currentLink)) === this.access.fingerprint
+    )
+  }
+
+  /** Vrai dès qu'un appareil y a envoyé des notes : il connaît donc le lien. */
+  mainVaultUsed() {
+    return stat(join(this.folder, 'notes.coffre')).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false
+        throw error
+      },
+    )
   }
 
   /** Le coffre actuel reste ; seules ses versions passées disparaissent. */

@@ -8,9 +8,12 @@ import { createPage } from '../homeassistant/page.ts'
 import { Processes } from '../homeassistant/processes.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
 import { Vaults } from '../homeassistant/vaults.ts'
+import { createVaultServer } from '../server.ts'
 import { VaultStorage } from '../storage.ts'
+import { fingerprintOf, loadAccess } from '../token.ts'
 
 const HOST = 'notes.exemple.ts.net'
+const MAIN = 'a'.repeat(64)
 const ready: Connection = { step: 'ready', host: HOST, expires: null }
 
 describe('état de Tailscale', () => {
@@ -43,7 +46,11 @@ describe("page de l'add-on", () => {
   let restarts: number
 
   async function open(allowedFrom = '127.0.0.1') {
-    const vaults = new Vaults(folder, 'a'.repeat(64), () => restarts++)
+    const vaults = new Vaults(
+      folder,
+      { token: MAIN, fingerprint: fingerprintOf(MAIN) },
+      () => restarts++,
+    )
     page = createPage({ vaults, connection: () => connection, allowedFrom })
     await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve))
     return `http://127.0.0.1:${(page.address() as AddressInfo).port}/`
@@ -124,6 +131,70 @@ describe("page de l'add-on", () => {
     await Promise.all([renew(), renew(), renew()])
     const token = (await readFile(join(folder, 'jeton'), 'utf8')).trim()
     expect(await (await fetch(url)).text()).toContain(`#${token}`)
+  })
+
+  describe('lien principal masqué', () => {
+    const hide = (url: string, token = MAIN) =>
+      post(url, { action: 'masquer', empreinte: fingerprintOf(token) })
+    const renew = (url: string, lien?: string) =>
+      post(url, { action: 'renouveler', coffre: '', ...(lien !== undefined && { lien }) })
+    beforeEach(() => writeFile(join(folder, 'notes.coffre'), 'contenu'))
+    const mainToken = () => loadAccess(folder).then(({ token }) => token)
+
+    it("ne laisse le lien ni sur la page ni sur le disque, et l'accepte toujours", async () => {
+      const url = await open()
+      for (const html of [await hide(url), await (await fetch(url)).text(), await hide(url)]) {
+        expect(html).toContain('masqué')
+        expect(html).not.toContain(MAIN)
+      }
+      expect(await readFile(join(folder, 'jeton'), 'utf8')).not.toContain(MAIN)
+      expect(restarts).toBe(0)
+
+      const { token, fingerprint } = await loadAccess(folder)
+      expect(token).toBeNull()
+      const storage = new VaultStorage(folder)
+      const server = createVaultServer({ storage, fingerprint, guests, maxBytes: 100 })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const vault = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/coffre`
+      const status = async (bearer: string) =>
+        (await fetch(vault, { headers: { Authorization: `Bearer ${bearer}` } })).status
+      expect(await status(MAIN)).toBe(200)
+      // L'empreinte, lisible dans une sauvegarde, n'ouvre rien.
+      expect(await status(fingerprint)).toBe(401)
+      expect(await status(`sha256:${fingerprint}`)).toBe(401)
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    })
+
+    it('ne change le lien que pour qui connaît l’actuel', async () => {
+      const url = await open()
+      await hide(url)
+      for (const wrong of [undefined, '', 'b'.repeat(64), fingerprintOf(MAIN)])
+        expect(await renew(url, wrong)).toContain('pas le lien actuel')
+      expect(await mainToken()).toBeNull()
+      expect(restarts).toBe(0)
+
+      const html = await renew(url, ` https://${HOST}/api/coffre#${MAIN} `)
+      const token = await mainToken()
+      expect(token).not.toBe(MAIN)
+      expect(html).toContain(`#${token}`)
+      expect(restarts).toBe(1)
+    })
+
+    it('ne se masque pas avant qu’un appareil le connaisse', async () => {
+      await rm(join(folder, 'notes.coffre'))
+      const url = await open()
+      expect(await hide(url)).toContain('Synchronise d')
+      expect(await (await fetch(url)).text()).toContain(MAIN)
+      expect(await (await fetch(url)).text()).not.toContain('value="masquer"')
+    })
+
+    it('ne masque pas un nouveau lien depuis une page qui montre l’ancien', async () => {
+      const url = await open()
+      await renew(url)
+      expect(await hide(url)).toContain('a changé depuis')
+      expect(await mainToken()).not.toBeNull()
+    })
   })
 
   it('efface les anciennes versions du seul coffre demandé', async () => {

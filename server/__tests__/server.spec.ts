@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GuestVaults } from '../guests.ts'
 import { createVaultServer } from '../server.ts'
 import { outdated, VaultStorage } from '../storage.ts'
-import { loadToken } from '../token.ts'
+import { fingerprintOf, loadAccess } from '../token.ts'
 
 /** De quoi simuler un disque plein. */
 const disk = vi.hoisted(() => ({
@@ -46,7 +46,7 @@ beforeEach(async () => {
   await storage.prepare()
   server = createVaultServer({
     storage,
-    token: TOKEN,
+    fingerprint: fingerprintOf(TOKEN),
     guests: new GuestVaults(folder),
     maxBytes: MAX_BYTES,
   })
@@ -248,9 +248,9 @@ describe('lancement par Node', () => {
 
   it('remplace un jeton resté vide après un démarrage raté', async () => {
     await writeFile(join(folder, 'jeton'), '')
-    const token = await loadToken(folder)
+    const { token } = await loadAccess(folder)
     expect(token).toMatch(/^[0-9a-f]{64}$/)
-    expect(await loadToken(folder)).toBe(token)
+    expect((await loadAccess(folder)).token).toBe(token)
   })
 
   it('crée un jeton, le donne dans le lien, et s’arrête proprement', async () => {
