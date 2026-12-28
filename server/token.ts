@@ -33,21 +33,32 @@ export async function loadAccess(folder: string): Promise<Access> {
 
 /** Remplace le jeton s'il y en avait un. Le serveur ne le lit qu'à son démarrage. */
 export async function createAccess(folder: string): Promise<Access> {
+  return (await prepareAccess(folder))()
+}
+
+/** Écrit le nouveau jeton à côté. Reste à l'installer, ce que même un disque plein permet. */
+export async function prepareAccess(folder: string): Promise<() => Promise<Access>> {
   const token = randomBytes(32).toString('hex')
-  await save(folder, token)
-  return { token, fingerprint: fingerprintOf(token) }
+  const install = await prepare(folder, token)
+  return async () => {
+    await install()
+    return { token, fingerprint: fingerprintOf(token) }
+  }
 }
 
 /** Le même jeton ouvre toujours le coffre, mais plus personne ne peut le lire ici. */
 export async function forgetToken(folder: string, { fingerprint }: Access): Promise<Access> {
-  await save(folder, FORGOTTEN + fingerprint)
+  const install = await prepare(folder, FORGOTTEN + fingerprint)
+  await install()
   return { token: null, fingerprint }
 }
 
-async function save(folder: string, content: string) {
+async function prepare(folder: string, content: string) {
   const path = join(folder, 'jeton')
   // Écrit à côté puis renommé : un premier démarrage raté ne laisse pas un jeton vide.
   await writeFile(`${path}.tmp`, `${content}\n`, { mode: 0o600, flush: true })
-  await rename(`${path}.tmp`, path)
-  await syncFolder(folder)
+  return async () => {
+    await rename(`${path}.tmp`, path)
+    await syncFolder(folder)
+  }
 }

@@ -5,11 +5,10 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadAccess } from '../token.ts'
 import { createPage } from './page.ts'
 import { Processes } from './processes.ts'
 import { Tailscale } from './tailscale.ts'
-import { Vaults } from './vaults.ts'
+import { loadMainAccess, Vaults } from './vaults.ts'
 
 /** Les réglages, d'après `schema` dans homeassistant/notes/config.yaml. */
 interface Options {
@@ -34,7 +33,7 @@ const options = JSON.parse(
 await mkdir(vaultFolder, { recursive: true })
 await mkdir(tailscaleFolder, { recursive: true, mode: 0o700 })
 // Avant de lancer le serveur, pour ne pas le créer deux fois.
-const access = await loadAccess(vaultFolder)
+const access = await loadMainAccess(vaultFolder)
 
 const processes = new Processes()
 const server = processes.keep(
@@ -56,7 +55,7 @@ processes.keep('tailscaled', [
 ])
 
 const tailscale = new Tailscale(socket, `http://127.0.0.1:${SYNC_PORT}`)
-const vaults = new Vaults(vaultFolder, access, () => server.restart())
+const vaults = new Vaults(vaultFolder, access, server)
 const page = createPage({
   vaults,
   connection: () => tailscale.connection,

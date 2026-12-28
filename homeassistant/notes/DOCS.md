@@ -45,8 +45,10 @@ Il marche toujours, mais le serveur n'en garde qu'une empreinte, qui ne permet p
 
 - **Pour le revoir**, ouvre les réglages de l'app sur un appareil déjà branché.
 - **Pour en changer**, il faut coller le lien actuel. Le nouveau s'affiche jusqu'à ce que tu le masques.
-- **S'il est perdu et qu'aucun appareil n'est branché**, ton coffre n'est plus joignable par l'app. Il
-  reste dans les sauvegardes de Home Assistant, voir « Retrouver ou effacer d'anciennes versions ».
+- **S'il est perdu**, prends-le sur un appareil déjà branché. S'il n'y en a pas, supprime ton coffre (voir
+  « Supprimer un coffre ») : tu repars d'un coffre vide, avec un nouveau lien, et un appareil qui a encore
+  tes notes les y renvoie. Le serveur ne peut pas donner un nouveau lien vers l'ancien coffre : n'importe
+  quel administrateur pourrait alors s'en servir.
 - **S'il a pu être vu, ou si une sauvegarde a été faite avant**, change-le, rebranche tes appareils, puis
   masque le nouveau.
 
@@ -76,7 +78,10 @@ Sur la page de l'add-on, sous le nom du coffre : « Gérer », puis « Supprimer
 - Les sauvegardes de Home Assistant déjà faites le gardent. En restaurer une le ramène, dans la
   corbeille s'il y était, avec les jours qu'il lui restait alors.
 
-Ton propre coffre, celui du premier lien de la page, ne se supprime pas ainsi.
+Ton propre coffre, celui du premier lien de la page, se supprime de la même façon. Un coffre vide le
+remplace, avec un nouveau lien à coller dans l'app de chaque appareil. S'il est restauré, l'ancien revient
+parmi « Les autres coffres » et s'ouvre avec son ancien lien. S'il était masqué, ce lien n'est montré nulle
+part, et il faut toujours le connaître pour en changer.
 
 ## Retrouver ou effacer d'anciennes versions
 

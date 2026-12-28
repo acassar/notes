@@ -7,7 +7,7 @@ import { GuestVaults, TRASH_DAYS } from '../guests.ts'
 import { createPage } from '../homeassistant/page.ts'
 import { Processes } from '../homeassistant/processes.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
-import { Vaults } from '../homeassistant/vaults.ts'
+import { loadMainAccess, Vaults } from '../homeassistant/vaults.ts'
 import { createVaultServer } from '../server.ts'
 import { VaultStorage } from '../storage.ts'
 import { fingerprintOf, loadAccess } from '../token.ts'
@@ -46,11 +46,11 @@ describe("page de l'add-on", () => {
   let restarts: number
 
   async function open(allowedFrom = '127.0.0.1') {
-    const vaults = new Vaults(
-      folder,
-      { token: MAIN, fingerprint: fingerprintOf(MAIN) },
-      () => restarts++,
-    )
+    const server = {
+      restart: () => void restarts++,
+      whileStopped: <T>(operation: () => Promise<T>) => (restarts++, operation()),
+    }
+    const vaults = new Vaults(folder, { token: MAIN, fingerprint: fingerprintOf(MAIN) }, server)
     page = createPage({ vaults, connection: () => connection, allowedFrom })
     await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve))
     return `http://127.0.0.1:${(page.address() as AddressInfo).port}/`
@@ -245,10 +245,92 @@ describe("page de l'add-on", () => {
     )
   })
 
-  it('ne supprime ni le coffre principal, ni rien hors des coffres connus', async () => {
+  describe('coffre principal supprimé', () => {
+    const remove = (url: string, empreinte = fingerprintOf(MAIN)) =>
+      post(url, { action: 'confirmer', coffre: '', empreinte })
+    const restore = async (url: string) =>
+      post(url, { action: 'restaurer', coffre: (await guests.trash())[0]!.id })
+    beforeEach(async () => {
+      await mkdir(join(folder, 'historique'))
+      await writeFile(join(folder, 'historique', '1.coffre'), 'ancien')
+      await writeFile(join(folder, 'notes.coffre'), 'contenu')
+    })
+
+    it('le met à la corbeille après confirmation, et repart d’un coffre vide', async () => {
+      const url = await open()
+      expect(
+        await post(url, { action: 'supprimer', coffre: '', empreinte: fingerprintOf(MAIN) }),
+      ).toContain('coffre vide ?')
+      expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
+
+      const html = await remove(url)
+      const { token } = await loadAccess(folder)
+      expect(token).not.toBe(MAIN)
+      expect(html).toContain(`#${token}`)
+      expect(html).not.toContain(MAIN)
+      expect(restarts).toBe(1)
+      expect(await readdir(folder)).not.toContain('notes.coffre')
+      expect(await readdir(join(folder, 'historique'))).toEqual([])
+
+      // Page rechargée après que le nouveau coffre a servi.
+      await writeFile(join(folder, 'notes.coffre'), 'nouveau')
+      expect(await remove(url)).toContain('été supprimé')
+      expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('nouveau')
+      expect((await loadAccess(folder)).token).toBe(token)
+      expect(await guests.trash()).toHaveLength(1)
+    })
+
+    it('le restaure à côté du nouveau, avec son lien et ses anciennes versions', async () => {
+      const url = await open()
+      await remove(url)
+      await writeFile(join(folder, 'notes.coffre'), 'nouveau')
+      expect(await restore(url)).not.toContain(MAIN)
+      expect((await (await guests.find(MAIN))!.read())!.toString()).toBe('contenu')
+      expect(await readdir(join(folder, 'coffres', fingerprintOf(MAIN), 'historique'))).toEqual([
+        '1.coffre',
+      ])
+      expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('nouveau')
+    })
+
+    it('masqué, ne donne jamais un nouveau lien à qui ignore l’ancien', async () => {
+      const url = await open()
+      await post(url, { action: 'masquer', empreinte: fingerprintOf(MAIN) })
+      await remove(url)
+      await restore(url)
+      const renew = async (lien: string) =>
+        post(url, { action: 'renouveler', coffre: (await guests.list())[0]!.folder, lien })
+      expect(await renew('')).toContain('pas le lien actuel')
+      expect(await renew(fingerprintOf(MAIN))).toContain('pas le lien actuel')
+
+      // Supprimé puis restauré encore, ou son lien changé, il reste protégé.
+      await post(url, { action: 'confirmer', coffre: (await guests.list())[0]!.folder })
+      await restore(url)
+      expect(await renew('')).toContain('pas le lien actuel')
+      const renewed = shownToken(await renew(MAIN))
+      expect((await (await guests.find(renewed))!.read())!.toString()).toBe('contenu')
+      expect(await renew(MAIN)).toContain('pas le lien actuel')
+    })
+
+    it('se termine au démarrage suivant après une coupure', async () => {
+      const url = await open()
+      await writeFile(join(folder, 'jeton'), MAIN)
+      // Coupé avant le départ des notes : rien n'est supprimé.
+      await mkdir(join(folder, 'corbeille', fingerprintOf(MAIN)), { recursive: true })
+      expect((await loadMainAccess(folder)).token).toBe(MAIN)
+      // Coupé entre leur départ et le nouveau lien.
+      await guests.discardMain(fingerprintOf(MAIN), true)
+      const { token } = await loadMainAccess(folder)
+      expect(token).not.toBe(MAIN)
+      expect((await loadMainAccess(folder)).token).toBe(token)
+      await restore(url)
+      expect((await (await guests.find(MAIN))!.read())!.toString()).toBe('contenu')
+    })
+  })
+
+  it('ne supprime rien hors des coffres connus', async () => {
     const url = await open()
     await writeFile(join(folder, 'notes.coffre'), 'principal')
-    for (const coffre of ['', '..', 'coffres/..']) await post(url, { action: 'confirmer', coffre })
+    for (const coffre of ['..', 'coffres/..']) await post(url, { action: 'confirmer', coffre })
     await post(url, { action: 'confirmer' })
     expect(await readdir(folder)).toEqual(['notes.coffre'])
   })
@@ -338,7 +420,29 @@ it('un programme qui ne veut pas s’arrêter est coupé, puis relancé', async 
   await expect.poll(starts).toBe(1)
   program.restart()
   await expect.poll(starts, { timeout: 12_000, interval: 200 }).toBe(2)
-  program.restart()
+
+  // Coupé pendant l'opération, il ne repart qu'après, même si elle échoue.
+  let finish = () => {}
+  let running = false
+  const operation = program.whileStopped(async () => {
+    running = true
+    await new Promise<void>((resolve) => (finish = resolve))
+    throw new Error('raté')
+  })
+  await expect.poll(() => running, { timeout: 6000 }).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 5500))
+  expect(await starts()).toBe(2)
+  finish()
+  await expect(operation).rejects.toThrow('raté')
+  await expect.poll(starts, { timeout: 12_000 }).toBe(3)
+
+  // L'arrêt attend aussi une opération en cours.
+  let done = false
+  void program.whileStopped(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    done = true
+  })
   await processes.stop()
+  expect(done).toBe(true)
   await rm(folder, { recursive: true })
-}, 20_000)
+}, 40_000)

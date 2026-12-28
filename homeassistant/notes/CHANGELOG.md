@@ -1,5 +1,10 @@
 # Versions
 
+## 1.3.0
+
+- Supprimer ton propre coffre et repartir d'un coffre vide avec un nouveau lien, par exemple si le lien
+  masqué est perdu. L'ancien reste 30 jours dans la corbeille.
+
 ## 1.2.0
 
 - Masquer le lien de ton coffre une fois rangé en lieu sûr. Il faut ensuite le connaître pour en

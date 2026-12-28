@@ -1,11 +1,29 @@
 /** Les coffres du serveur, vus par la page de l'add-on : celui du propriétaire et ceux des autres. */
 import { readdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { GuestVaults, type GuestVault } from '../guests.ts'
-import { createAccess, fingerprintOf, forgetToken, type Access } from '../token.ts'
+import {
+  createAccess,
+  fingerprintOf,
+  forgetToken,
+  loadAccess,
+  prepareAccess,
+  type Access,
+} from '../token.ts'
+import type { Restartable } from './processes.ts'
 
 /** Désigne le coffre du propriétaire ; les autres le sont par leur dossier. */
 export const MAIN_VAULT = ''
+
+/**
+ * À appeler avant de lancer le serveur. Finit une suppression du coffre principal coupée net : l'ancien
+ * lien rouvrirait sinon un coffre vide.
+ */
+export async function loadMainAccess(folder: string) {
+  const access = await loadAccess(folder)
+  const interrupted = await new GuestVaults(folder).mainDiscardInterrupted(access.fingerprint)
+  return interrupted ? createAccess(folder) : access
+}
 
 /** Le jeton, collé seul ou à la fin du lien. */
 const tokenIn = (link: string) => link.trim().split('#').at(-1)!
@@ -14,14 +32,14 @@ export class Vaults {
   access: Access
   private readonly folder: string
   private readonly guests: GuestVaults
-  private readonly onNewToken: () => void
+  private readonly server: Restartable
 
-  /** `onNewToken` : le serveur garde le jeton principal en mémoire, il faut le relancer. */
-  constructor(folder: string, access: Access, onNewToken: () => void) {
+  /** `server` garde le jeton principal en mémoire : il faut le relancer s'il change. */
+  constructor(folder: string, access: Access, server: Restartable) {
     this.folder = folder
     this.access = access
     this.guests = new GuestVaults(folder)
-    this.onNewToken = onNewToken
+    this.server = server
   }
 
   others() {
@@ -32,8 +50,16 @@ export class Vaults {
     return this.guests.trash()
   }
 
-  discard(folder: string) {
-    return this.guests.discard(folder)
+  /** Le coffre principal est aussitôt remplacé par un autre, vide, avec un nouveau lien. */
+  async discard(folder: string) {
+    if (folder !== MAIN_VAULT) return this.guests.discard(folder)
+    // Arrêté : un appareil pourrait sinon renvoyer ses notes à la place qu'on vient de vider, et le
+    // nouveau lien les ouvrirait. Et ce lien n'est créé qu'une fois les notes parties.
+    await this.server.whileStopped(async () => {
+      const installNewLink = await prepareAccess(this.folder)
+      await this.guests.discardMain(this.access.fingerprint, this.access.token === null)
+      this.access = await installNewLink()
+    })
   }
 
   restore(id: string) {
@@ -53,15 +79,16 @@ export class Vaults {
   }
 
   /** Rend null pour un coffre inconnu : `vault` vient d'un formulaire. */
-  async find(vault: string): Promise<Pick<GuestVault, 'name' | 'folder'> | null> {
-    if (vault === MAIN_VAULT) return { name: '', folder: MAIN_VAULT }
+  async find(vault: string): Promise<Pick<GuestVault, 'name' | 'folder' | 'masked'> | null> {
+    if (vault === MAIN_VAULT)
+      return { name: '', folder: MAIN_VAULT, masked: this.access.token === null }
     return (await this.others()).find(({ folder }) => folder === vault) ?? null
   }
 
   async renewLink(folder: string) {
     if (folder !== MAIN_VAULT) return this.guests.renew(folder)
     this.access = await createAccess(this.folder)
-    this.onNewToken()
+    this.server.restart()
     return this.access.token!
   }
 
@@ -71,10 +98,9 @@ export class Vaults {
   }
 
   /** Un nouveau lien ouvre le même coffre : une fois l'ancien masqué, il faut le connaître. */
-  mayRenewMain(currentLink: string) {
-    return (
-      this.access.token !== null || fingerprintOf(tokenIn(currentLink)) === this.access.fingerprint
-    )
+  mayRenew({ folder, masked }: Pick<GuestVault, 'folder' | 'masked'>, currentLink: string) {
+    const fingerprint = folder === MAIN_VAULT ? this.access.fingerprint : basename(folder)
+    return !masked || fingerprintOf(tokenIn(currentLink)) === fingerprint
   }
 
   /** Vrai dès qu'un appareil y a envoyé des notes : il connaît donc le lien. */
