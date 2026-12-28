@@ -18,6 +18,8 @@ interface HeaderBase {
   updatedAt: number
   /** Coffres dont celui-ci a pris la suite : les appareils restés sur eux savent quoi dire. */
   replaces?: string[]
+  /** Coffres dont les notes ont rejoint celui-ci : leurs autres appareils peuvent suivre. */
+  absorbed?: string[]
 }
 
 export interface PlainHeader extends HeaderBase {
@@ -32,6 +34,13 @@ export interface EncryptedHeader extends HeaderBase {
 }
 
 export type VaultHeader = EncryptedHeader | PlainHeader
+
+/** Deux en-têtes du même coffre : la phrase la plus récente, et tous les coffres qui l'ont rejoint. */
+export function mergeHeaders(a: VaultHeader, b: VaultHeader): VaultHeader {
+  const newest = b.updatedAt > a.updatedAt ? b : a
+  const absorbed = [...new Set([...(a.absorbed ?? []), ...(b.absorbed ?? [])])].sort()
+  return absorbed.length ? { ...newest, absorbed } : newest
+}
 
 export const NO_ENCRYPTION = 'aucun-chiffrement'
 export type VaultKey = CryptoKey | typeof NO_ENCRYPTION

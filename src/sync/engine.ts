@@ -1,4 +1,10 @@
-import { DamagedDataError, isPlain, type VaultHeader, type VaultKey } from '@/crypto/vault'
+import {
+  DamagedDataError,
+  isPlain,
+  mergeHeaders,
+  type VaultHeader,
+  type VaultKey,
+} from '@/crypto/vault'
 import type { Item } from '@/model/items'
 import { mergeItems } from '@/model/merge'
 import {
@@ -149,6 +155,10 @@ export class SyncEngine {
           const old = await decodeVault(previous, bytes)
           this.stopIfCancelled()
           this.merge(old.items)
+          // Un coffre a pu rejoindre l'ancienne forme avant qu'elle soit remplacée.
+          const now = this.local.header()
+          if (old.header.absorbed)
+            this.local.adoptHeader(mergeHeaders(now, { ...now, absorbed: old.header.absorbed }))
           return true
         }
         throw theirs.replaces?.includes(ours.vaultId)
@@ -168,8 +178,12 @@ export class SyncEngine {
     }
     // À partir d'ici, plus d'attente : rien ne peut être tapé entre la fusion et l'application.
     const remoteIsBehind = this.merge(remote.items)
-    const ours = this.local.header().updatedAt
-    if (remote.header.updatedAt > ours) this.local.adoptHeader(remote.header)
-    return remoteIsBehind || remote.header.updatedAt < ours
+    const ours = this.local.header()
+    const merged = mergeHeaders(ours, remote.header)
+    const isBehind = (header: VaultHeader) =>
+      header.updatedAt < merged.updatedAt ||
+      (header.absorbed?.length ?? 0) < (merged.absorbed?.length ?? 0)
+    if (isBehind(ours)) this.local.adoptHeader(merged)
+    return remoteIsBehind || isBehind(remote.header)
   }
 }

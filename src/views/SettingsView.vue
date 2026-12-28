@@ -7,7 +7,14 @@ import NewPassphrase from '@/components/NewPassphrase.vue'
 import ServerForm from '@/components/ServerForm.vue'
 import { askText, confirmAction } from '@/composables/useDialogs'
 import { showToast } from '@/composables/useToast'
-import { isPlain, NO_ENCRYPTION, unlockVault, WrongSecretError } from '@/crypto/vault'
+import {
+  isPlain,
+  NO_ENCRYPTION,
+  unlockVault,
+  WrongSecretError,
+  type EncryptedHeader,
+  type VaultKey,
+} from '@/crypto/vault'
 import { markdownToNote, notesToZip } from '@/editor/markdown'
 import { usePreferencesStore } from '@/stores/preferences'
 import { explainSyncError, useSyncStore } from '@/stores/sync'
@@ -66,7 +73,74 @@ const confirmExposure = () =>
     action: 'Rendre lisible',
     danger: true,
   })
-const agreesToExpose = async () => sync.refusedToExpose && (await confirmExposure())
+
+/** Demande la phrase d'un autre coffre. Rend null si on annule, ou si ce n'est pas la bonne. */
+async function askKey(
+  header: EncryptedHeader,
+  ask: { title: string; message: string; warnings?: string[]; action: string },
+) {
+  const passphrase = await askText({
+    ...ask,
+    label: 'Phrase secrète de ce coffre',
+    type: 'password',
+  })
+  if (!passphrase) return null
+  try {
+    return await unlockVault(header, passphrase)
+  } catch (error) {
+    if (!(error instanceof WrongSecretError)) throw error
+    problem.value = "Ce n'est pas la bonne phrase secrète."
+    return null
+  }
+}
+
+/** Il y a déjà un autre coffre à cet endroit : propose d'y réunir les notes. Vrai si c'est fait. */
+async function joinOtherVault() {
+  const found = await sync.otherVaultHeader()
+  if (!found) return false
+  const ask = {
+    title: 'Réunir les deux coffres ?',
+    message:
+      "Il y a déjà d'autres notes à cet endroit. Celles d'ici y seront ajoutées, et les autres arriveront ici.",
+    action: 'Réunir',
+  }
+  const risks = [
+    "Si ce coffre n'est pas à toi, annule : les personnes qui l'ouvrent pourraient lire, modifier et supprimer tes notes.",
+    "C'est définitif : les deux ne pourront plus être séparés. Dans le doute, annule et enregistre d'abord ton coffre, plus bas dans les réglages.",
+    'Une note recopiée à la main dans les deux coffres y sera deux fois.',
+    "Un autre appareil qui utilise l'ancien coffre d'ici ne suivra pas : il faudra l'y brancher aussi.",
+  ]
+  let key: VaultKey | null = null
+  if (!isPlain(found)) {
+    const change = vault.encrypted
+      ? "Cet appareil s'ouvrira avec la phrase secrète et la clé de secours de ce coffre. Garde les anciennes pour tes anciennes sauvegardes."
+      : "Les notes d'ici seront chiffrées. Sans la phrase secrète de ce coffre ni sa clé de secours, elles seront perdues. Les copies lisibles faites avant le restent : pense à les supprimer."
+    key = await askKey(found, { ...ask, warnings: [...risks, change] })
+  } else if (vault.encrypted) {
+    problem.value =
+      "Il y a déjà d'autres notes à cet endroit, et elles ne sont pas chiffrées, alors que les tiennes le sont. Pour les réunir, choisis d'abord « Ne plus chiffrer », plus bas : toute personne qui a accès à cet appareil ou à cet endroit pourra alors les lire."
+  } else {
+    const readable =
+      'Rien ne sera chiffré : qui a accès à cet endroit pourra lire toutes les notes.'
+    if (await confirmAction({ ...ask, warnings: [...risks, readable] })) key = NO_ENCRYPTION
+  }
+  return !!key && sync.joinOtherVault(key)
+}
+
+/** `connect` reçoit l'accord de rendre lisible une copie chiffrée, une fois donné. */
+async function connectWith(connect: (expose: boolean) => Promise<boolean>) {
+  if (await connect(false)) showToast('Synchro branchée.')
+  else if (sync.foundOtherVault && (await joinOtherVault()))
+    showToast(
+      sync.status === 'ok'
+        ? 'Notes réunies.'
+        : "Cet appareil utilise maintenant ce coffre, mais la synchro n'a pas encore abouti.",
+    )
+  else if (sync.refusedToExpose && (await confirmExposure()) && (await connect(true)))
+    showToast('Synchro branchée.')
+  else return false
+  return true
+}
 
 async function expose() {
   if (await confirmExposure()) await sync.run({ expose: true })
@@ -76,23 +150,15 @@ const connectFile = (mode: 'create' | 'open') =>
   attempt(async () => {
     const handle = await pickFile(mode === 'create' && !vault.encrypted ? 'create-plain' : mode)
     if (!handle) return
-    if (
-      (await sync.connectFile(handle)) ||
-      ((await agreesToExpose()) && (await sync.connectFile(handle, false, true)))
-    )
-      showToast('Synchro branchée.')
-    else problem.value = sync.message || "L'accès au fichier a été refusé."
+    if (!(await connectWith((expose) => sync.connectFile(handle, false, expose))))
+      problem.value ||= sync.message || "L'accès au fichier a été refusé."
   })
 
 const connectServer = (settings: ServerSettings) =>
   attempt(async () => {
-    if (
-      (await sync.connectServer(settings)) ||
-      ((await agreesToExpose()) && (await sync.connectServer(settings, false, true)))
-    ) {
+    if (await connectWith((expose) => sync.connectServer(settings, false, expose)))
       choosingServer.value = false
-      showToast('Synchro branchée.')
-    } else problem.value = sync.message
+    else problem.value ||= sync.message
   })
 
 async function disconnect() {
@@ -156,26 +222,17 @@ function importVault(event: Event) {
   return attempt(async () => {
     const bytes = new Uint8Array(await file.arrayBuffer())
     const header = readHeader(bytes)
-    let { key } = vault.local()
+    let key: VaultKey | null = vault.local().key
     if (isPlain(header)) key = NO_ENCRYPTION
     else if (header.vaultId !== vault.header!.vaultId || !vault.encrypted) {
-      const passphrase = await askText({
+      key = await askKey(header, {
         title: 'Un autre coffre',
         message: vault.encrypted
           ? 'Ses notes seront ajoutées aux tiennes.'
           : 'Ses notes seront ajoutées aux tiennes, et deviendront lisibles comme elles : ici, rien n’est chiffré.',
-        label: 'Phrase secrète de ce coffre',
         action: 'Importer',
-        type: 'password',
       })
-      if (!passphrase) return
-      try {
-        key = await unlockVault(header, passphrase)
-      } catch (error) {
-        if (!(error instanceof WrongSecretError)) throw error
-        problem.value = "Ce n'est pas la bonne phrase secrète."
-        return
-      }
+      if (!key) return
     }
     const count = vault.importItems((await decodeVault(key, bytes)).items)
     showToast(count ? `Notes ajoutées ou mises à jour : ${count}.` : 'Tout y était déjà.')

@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import DialogHost from '@/components/DialogHost.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { useAutoLock } from '@/composables/useAutoLock'
+import { dismissDialog } from '@/composables/useDialogs'
 import { usePlaceColor } from '@/composables/usePlace'
 import { usePreferencesStore } from '@/stores/preferences'
 import { useVaultStore } from '@/stores/vault'
@@ -13,6 +14,7 @@ const vault = useVaultStore()
 usePreferencesStore()
 usePlaceColor()
 useAutoLock()
+vault.beforeLock.add(dismissDialog)
 
 // Le chiffrement du navigateur n'existe qu'en HTTPS (ou sur localhost).
 const secure = window.isSecureContext

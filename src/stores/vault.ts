@@ -7,6 +7,7 @@ import {
   createPlainHeader,
   createVault,
   isPlain,
+  mergeHeaders,
   NO_ENCRYPTION,
   open,
   recoverVault,
@@ -17,7 +18,7 @@ import {
   type VaultKey,
 } from '@/crypto/vault'
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
-import { mergeItems } from '@/model/merge'
+import { conflictCopy, joinVersions, mergeItems, textOf } from '@/model/merge'
 import { pictureIds } from '@/model/text'
 import {
   database,
@@ -53,6 +54,21 @@ export type TargetFor = (key: VaultKey) => Promise<StoredTarget>
 type NotePatch = Partial<
   Pick<Note, 'title' | 'doc' | 'notebookId' | 'tags' | 'pinned' | 'favorite' | 'trashedAt'>
 >
+
+/** Un même coffre change d'identifiant quand son chiffrement change. */
+const forms = (header: VaultHeader) => [header.vaultId, ...(header.replaces ?? [])]
+const lineage = (header: VaultHeader) => [...forms(header), ...(header.absorbed ?? [])]
+
+/**
+ * Vrai si c'est le même coffre sous deux formes, ou si l'un a déjà rejoint l'autre. En avoir reçu
+ * un troisième chacun de son côté ne suffit pas.
+ */
+const related = (a: VaultHeader, b: VaultHeader) =>
+  forms(b).some((id) => lineage(a).includes(id)) || forms(a).some((id) => lineage(b).includes(id))
+
+/** 0 : en place, 1 : à la corbeille, 2 : supprimé pour de bon. */
+const goneness = (item: Item) =>
+  item.type === 'deleted' ? 2 : item.type === 'note' && item.trashedAt !== null ? 1 : 0
 
 export const useVaultStore = defineStore('vault', () => {
   const status = ref<Status>('loading')
@@ -467,35 +483,50 @@ export const useVaultStore = defineStore('vault', () => {
    * Chiffre des notes qui ne l'étaient pas, ou l'inverse. C'est un nouveau coffre, avec un nouvel
    * identifiant : un ancien fichier resté lisible ne peut donc pas se remélanger au coffre chiffré.
    */
-  function replaceWith(nextHeader: VaultHeader, nextKey: VaultKey, targetFor?: TargetFor) {
+  function replaceWith(...change: Parameters<typeof convert>) {
     flushEditors()
     // Dans la même file que les écritures : ce qui est modifié pendant attendra la nouvelle clé.
-    const conversion = queue.then(() => convert(nextHeader, nextKey, targetFor))
+    const conversion = queue.then(() => convert(...change))
     queue = conversion.catch(() => {})
     return conversion
   }
 
-  async function convert(created: VaultHeader, nextKey: VaultKey, targetFor?: TargetFor) {
+  async function convert(
+    created: VaultHeader,
+    nextKey: VaultKey,
+    targetFor?: TargetFor,
+    /** Présent si on rejoint un coffre existant : son contenu, ou rien s'il est déjà apparenté. */
+    joining?: Item[],
+  ) {
     // Verrouillé pendant l'attente : la mémoire est vide, convertir perdrait les notes.
     if (!key) throw new Error('Coffre verrouillé')
     const previous = header.value!
     const previousKey = key
-    const nextHeader: VaultHeader = {
-      ...created,
-      replaces: [...(previous.replaces ?? []), previous.vaultId],
-    }
+    // Un coffre rejoint appartient aussi à d'autres appareils : il ne prend la suite de rien.
+    const nextHeader: VaultHeader = joining
+      ? created
+      : {
+          ...created,
+          replaces: [...(previous.replaces ?? []), previous.vaultId],
+          ...(previous.absorbed && { absorbed: [...previous.absorbed] }),
+        }
     // Vers un coffre chiffré, aucune ancienne clé ne doit rester en clair sur l'appareil.
-    const nextPrevious = [
-      ...previousVaults,
-      { vaultId: previous.vaultId, key: previousKey },
-    ].filter((old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION)
+    const nextPrevious = joining
+      ? []
+      : [...previousVaults, { vaultId: previous.vaultId, key: previousKey }].filter(
+          (old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION,
+        )
+    const { kept, copies } = keepFromBoth(joining ?? [])
+    const replaced = new Map<Item, Item>(kept)
     const target = await targetFor?.(nextKey)
     const db = await database()
     const rows = await Promise.all(
-      [...items.values()].map(async (item) => ({
+      [...items.values(), ...copies].map(async (item) => ({
         id: item.id,
-        sealed: await sealJson(nextKey, item, item.id),
-        ...unsentMark(item.id),
+        sealed: await sealJson(nextKey, replaced.get(item) ?? item, item.id),
+        ...(replaced.has(item) || copies.includes(item)
+          ? { unsent: true as const }
+          : unsentMark(item.id)),
       })),
     )
     const past = await Promise.all(
@@ -507,11 +538,16 @@ export const useVaultStore = defineStore('vault', () => {
         }
       }),
     )
+    // Rester déverrouillé sur cet appareil est un choix qui survit au changement de clé. Relu au
+    // dernier moment : verrouiller pendant la conversion y met fin.
+    const keepUnlocked = remembered.value && nextKey !== NO_ENCRYPTION
     // Tout ou rien : une coupure ne laisse jamais un mélange des deux.
     const tx = db.transaction(['meta', 'items', 'history'], 'readwrite')
     await Promise.all([
       tx.objectStore('meta').put(nextHeader, 'header'),
-      tx.objectStore('meta').delete('rememberedKey'),
+      keepUnlocked
+        ? tx.objectStore('meta').put(nextKey, 'rememberedKey')
+        : tx.objectStore('meta').delete('rememberedKey'),
       tx.objectStore('meta').put(nextPrevious, 'previous'),
       target && tx.objectStore('meta').put(target, 'target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
@@ -520,8 +556,28 @@ export const useVaultStore = defineStore('vault', () => {
     ])
     key = nextKey
     header.value = nextHeader
+    for (const copy of copies) {
+      items.set(copy.id, copy)
+      unsent.add(copy.id)
+    }
+    // Les dernières frappes d'abord : l'éditeur affichera ensuite ce qui est rangé ici.
+    if (kept.length) flushEditors()
+    for (const [before, after] of kept) {
+      const now = items.get(before.id)!
+      // Modifié pendant la conversion : cette frappe-là doit l'emporter aussi.
+      if (now !== before) {
+        const versions = joinVersions(now.versions, after.versions)
+        commit({ ...now, versions: bump({ ...now, versions }).versions })
+        // Le texte venu de l'autre coffre reste à côté, comme pour deux modifications en parallèle.
+        if (before.type === 'note' && after.type === 'note' && textOf(before) !== textOf(after))
+          commit(conflictCopy(after))
+      } else {
+        items.set(after.id, after)
+        unsent.add(after.id)
+      }
+    }
     previousVaults = nextPrevious
-    remembered.value = false
+    if (!keepUnlocked) remembered.value = false
   }
 
   async function encrypt(passphrase: string) {
@@ -535,6 +591,53 @@ export const useVaultStore = defineStore('vault', () => {
   const removeEncryption = (targetFor?: TargetFor) =>
     replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
 
+  /**
+   * Fait passer les notes d'ici dans un coffre qui existe déjà ailleurs, avec sa clé et sa phrase
+   * secrète. La synchro qui suit réunit ensuite les deux contenus.
+   */
+  function moveInto(joined: VaultContent, joinedKey: VaultKey, targetFor: TargetFor) {
+    // Enlever le chiffrement est un choix à part, jamais la conséquence d'un branchement.
+    if (joinedKey === NO_ENCRYPTION && encrypted.value) throw new Error('Notes à garder chiffrées')
+    const theirs = related(joined.header, header.value!) ? [] : joined.items
+    return replaceWith(absorbing(joined.header), joinedKey, targetFor, theirs)
+  }
+
+  /** L'en-tête du coffre rejoint, qui retient que celui d'ici en fait maintenant partie. */
+  function absorbing(joined: VaultHeader): VaultHeader {
+    const added = lineage(header.value!).filter((id) => !forms(joined).includes(id))
+    if (!added.length) return joined
+    // Sans changer sa date : elle dit quelle phrase secrète est la plus récente.
+    return mergeHeaders(joined, { ...joined, absorbed: added })
+  }
+
+  /**
+   * Une suppression, ou une mise à la corbeille, décidée dans un coffre ne vaut pas pour un autre
+   * sans rapport, qui peut avoir importé la même note : ce qui existe d'un côté ou de l'autre est
+   * gardé. Rend ce qui doit remplacer des éléments d'ici, et les copies en conflit à ajouter.
+   */
+  function keepFromBoth(theirs: Item[]) {
+    const kept: [before: Item, after: Item][] = []
+    const copies: Item[] = []
+    for (const other of theirs) {
+      const ours = items.get(other.id)
+      if (!ours || goneness(ours) === goneness(other)) continue
+      let alive = goneness(ours) > goneness(other) ? other : ours
+      if (ours.type === 'note' && other.type === 'note') {
+        // Seule la mise à la corbeille est ignorée : les textes fusionnent comme d'habitude.
+        const restored = { ...ours, trashedAt: null }
+        const { changed } = mergeItems(new Map([[ours.id, restored]]), [
+          { ...other, trashedAt: null },
+        ])
+        alive = changed.find((item) => item.id === ours.id) ?? restored
+        copies.push(...changed.filter((item) => item.id !== ours.id && !items.has(item.id)))
+      }
+      // Au-dessus des deux : aucun numéro déjà utilisé ici ne doit resservir.
+      const versions = joinVersions(ours.versions, other.versions)
+      kept.push([ours, { ...alive, versions: bump({ ...alive, versions }).versions }])
+    }
+    return { kept, copies }
+  }
+
   async function join(openedKey: VaultKey, joined: VaultContent) {
     await saveHeader(joined.header)
     await start(openedKey)
@@ -542,9 +645,23 @@ export const useVaultStore = defineStore('vault', () => {
   }
 
   async function setRemembered(value: boolean) {
-    if (value && key !== NO_ENCRYPTION) await setMeta('rememberedKey', key!)
-    else await deleteMeta('rememberedKey')
-    remembered.value = value
+    // Avant l'écriture : une conversion en cours ne doit pas remettre la clé après son effacement.
+    if (!value) remembered.value = false
+    // Dans la file des écritures : la clé retenue est celle qui vaut une fois la conversion finie.
+    const saved = queue.then(() =>
+      value && key && key !== NO_ENCRYPTION
+        ? setMeta('rememberedKey', key)
+        : deleteMeta('rememberedKey'),
+    )
+    queue = saved.catch(() => {})
+    try {
+      await saved
+      remembered.value = value
+    } catch (error) {
+      // La clé est peut-être encore là : ne pas laisser croire le contraire.
+      if (!value) remembered.value = !!(await getMeta('rememberedKey'))
+      throw error
+    }
   }
 
   async function unlock(passphrase: string, remember: boolean) {
@@ -621,6 +738,7 @@ export const useVaultStore = defineStore('vault', () => {
     encrypt,
     removeEncryption,
     join,
+    moveInto,
     unlock,
     recover,
     changePassphrase,

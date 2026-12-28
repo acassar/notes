@@ -208,6 +208,23 @@ describe('synchro', () => {
     expect(remote.bytes).toBe(bytes)
   })
 
+  it('réunit les coffres absorbés sans annuler un changement de phrase plus récent', async () => {
+    const remote = new Memory()
+    const a = new Device('a', remote)
+    const b = new Device('b', remote)
+    await a.engine.sync()
+    a.own = { ...header, updatedAt: header.updatedAt + 1000, wrappedKey: 'nouvelle' }
+    b.own = { ...header, absorbed: ['ancien'] }
+    await b.engine.sync()
+    await a.engine.sync({ full: true })
+    await b.engine.sync({ full: true })
+    for (const device of [a, b])
+      expect(device.own).toMatchObject({ wrappedKey: 'nouvelle', absorbed: ['ancien'] })
+    const { writes } = remote
+    await a.engine.sync({ full: true })
+    expect(remote.writes).toBe(writes)
+  })
+
   it('transmet un changement de phrase secrète', async () => {
     const remote = new Memory()
     const a = new Device('a', remote)
@@ -254,13 +271,17 @@ describe('synchro', () => {
     await b.engine.sync()
     // b écrit encore dans l'ancien coffre pendant que a change de chiffrement.
     b.add('deux')
+    b.own = { ...header, absorbed: ['ancien'] }
     await b.engine.sync()
     const next = await createVault('autre phrase')
     a.previous = { vaultId: header.vaultId, key }
     a.key = next.key
     a.own = { ...next.header, replaces: [header.vaultId] }
     await a.engine.sync({ full: true })
-    expect(readHeader(remote.bytes!).vaultId).toBe(next.header.vaultId)
+    expect(readHeader(remote.bytes!)).toMatchObject({
+      vaultId: next.header.vaultId,
+      absorbed: ['ancien'],
+    })
     expect(a.names()).toEqual(['deux', 'un'])
     await expect(b.engine.sync()).rejects.toBeInstanceOf(ReplacedVaultError)
     // Une fois remplacée, l'ancienne forme n'est plus acceptée : on ne pourrait plus s'y fier.
