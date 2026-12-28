@@ -1,15 +1,17 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { fromUtf8, utf8 } from '../bytes'
+import { fromUtf8, randomBytes, utf8 } from '../bytes'
 import { normalizeRecoveryKey } from '../recoveryKey'
 import {
   changePassphrase,
   createVault,
   DamagedDataError,
   open,
+  prepareDeviceKey,
   recoverVault,
   seal,
   unlockVault,
+  unlockWithDevice,
   WrongSecretError,
 } from '../vault'
 
@@ -43,6 +45,23 @@ describe('coffre', () => {
     expect(fromUtf8(await open(recovered.key, sealed, 'a'))).toBe('secret')
     await expect(unlockVault(recovered.header, 'troisième phrase')).resolves.toBeDefined()
     await expect(recoverVault(changed, 'pas une clé', 'x')).rejects.toBeInstanceOf(WrongSecretError)
+  })
+
+  it("s'ouvre avec le secret de l'appareil, et seulement pour ce coffre", async () => {
+    const { header, key } = await createVault('une phrase')
+    const sealed = await seal(key, utf8('secret'), 'a')
+    await expect(prepareDeviceKey(header, 'une autre')).rejects.toBeInstanceOf(WrongSecretError)
+    const secret = randomBytes(32)
+    const wrapped = await (await prepareDeviceKey(header, 'une phrase'))(secret)
+    const reopened = await unlockWithDevice(header.vaultId, wrapped, secret)
+    expect(fromUtf8(await open(reopened, sealed, 'a'))).toBe('secret')
+    for (const [vaultId, tried] of [
+      [header.vaultId, randomBytes(32)],
+      ['autre', secret],
+    ] as const)
+      await expect(unlockWithDevice(vaultId, wrapped, tried)).rejects.toBeInstanceOf(
+        WrongSecretError,
+      )
   })
 
   it('refuse un bloc modifié, tronqué ou déplacé', async () => {

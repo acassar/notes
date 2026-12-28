@@ -1,7 +1,7 @@
-import { computed, ref, shallowReactive } from 'vue'
+import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import type { JSONContent } from '@tiptap/core'
-import { fromUtf8, utf8 } from '@/crypto/bytes'
+import { fromUtf8, utf8, type Bytes } from '@/crypto/bytes'
 import {
   changePassphrase as rewrap,
   createPlainHeader,
@@ -10,9 +10,11 @@ import {
   mergeHeaders,
   NO_ENCRYPTION,
   open,
+  prepareDeviceKey,
   recoverVault,
   seal,
   unlockVault,
+  unlockWithDevice,
   type EncryptedHeader,
   type VaultHeader,
   type VaultKey,
@@ -27,12 +29,14 @@ import {
   getMeta,
   historyRange,
   setMeta,
+  type Fingerprint,
   type PreviousVault,
   type SentHeader,
   type StoredTarget,
 } from '@/storage/db'
 import type { LocalVault } from '@/sync/engine'
 import type { VaultContent } from '@/sync/vaultFile'
+import { askPasskey, createPasskey, forgetPasskey } from '@/utils/passkey'
 import { claimTab, takeOver } from '@/utils/singleTab'
 
 type Status = 'loading' | 'none' | 'locked' | 'open' | 'elsewhere'
@@ -76,6 +80,8 @@ export const useVaultStore = defineStore('vault', () => {
   const header = ref<VaultHeader>()
   const encrypted = computed(() => !header.value || !isPlain(header.value))
   const remembered = ref(false)
+  /** Présent si l'empreinte ouvre ce coffre sur cet appareil. */
+  const fingerprint = shallowRef<Fingerprint>()
   const items = shallowReactive(new Map<string, Item>())
   /** Éléments modifiés ici et pas encore arrivés dans la copie synchronisée. */
   const unsent = shallowReactive(new Set<string>())
@@ -452,6 +458,9 @@ export const useVaultStore = defineStore('vault', () => {
 
   async function load() {
     header.value = await getMeta('header')
+    // Relue à chaque fois : un autre onglet a pu changer de coffre.
+    const known = await getMeta('fingerprint')
+    fingerprint.value = known?.vaultId === header.value?.vaultId ? known : undefined
     if (!header.value) {
       status.value = 'none'
       return
@@ -548,6 +557,8 @@ export const useVaultStore = defineStore('vault', () => {
       keepUnlocked
         ? tx.objectStore('meta').put(nextKey, 'rememberedKey')
         : tx.objectStore('meta').delete('rememberedKey'),
+      // Elle protège l'ancienne clé.
+      tx.objectStore('meta').delete('fingerprint'),
       tx.objectStore('meta').put(nextPrevious, 'previous'),
       target && tx.objectStore('meta').put(target, 'target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
@@ -578,6 +589,7 @@ export const useVaultStore = defineStore('vault', () => {
     }
     previousVaults = nextPrevious
     if (!keepUnlocked) remembered.value = false
+    dropFingerprint()
   }
 
   async function encrypt(passphrase: string) {
@@ -669,6 +681,59 @@ export const useVaultStore = defineStore('vault', () => {
     if (remember) await setRemembered(true)
   }
 
+  async function unlockWithFingerprint(remember: boolean) {
+    const { vaultId, wrappedKey, ...passkey } = fingerprint.value!
+    const opened = await unlockWithDevice(vaultId, wrappedKey, await askPasskey(passkey))
+    // Un autre onglet a pu prendre la main pendant la demande.
+    if (status.value !== 'locked') return
+    await start(opened)
+    if (remember) await setRemembered(true)
+  }
+
+  /**
+   * Redemande la phrase : la clé en mémoire ne peut pas être extraite pour être protégée. Rend de
+   * quoi demander l'empreinte, à appeler dès un appui : certains navigateurs l'exigent, et vérifier
+   * la phrase peut prendre plusieurs secondes.
+   */
+  async function prepareFingerprint(passphrase: string) {
+    const { vaultId } = header.value!
+    const wrap = await prepareDeviceKey(header.value as EncryptedHeader, passphrase)
+    return () => enableFingerprint(vaultId, wrap)
+  }
+
+  async function enableFingerprint(vaultId: string, wrap: (secret: Bytes) => Promise<Bytes>) {
+    const { passkey, secret } = await createPasskey()
+    const added: Fingerprint = { ...passkey, vaultId, wrappedKey: await wrap(secret) }
+    // Dans la file des écritures : le coffre a pu changer pendant la demande, même dans un autre
+    // onglet, qui tient alors la base.
+    const saved = queue.then(async () => {
+      const current = await getMeta('header')
+      if (status.value === 'elsewhere' || current?.vaultId !== vaultId)
+        throw new Error('Le coffre a changé')
+      await setMeta('fingerprint', added)
+      fingerprint.value = added
+    })
+    queue = saved.catch(() => {})
+    try {
+      await saved
+    } catch (error) {
+      forgetPasskey(passkey)
+      throw error
+    }
+    // Sinon la clé resterait aussi sur l'appareil sans protection.
+    await setRemembered(false)
+  }
+
+  function dropFingerprint() {
+    if (fingerprint.value) forgetPasskey(fingerprint.value)
+    fingerprint.value = undefined
+  }
+
+  async function disableFingerprint() {
+    await deleteMeta('fingerprint')
+    dropFingerprint()
+  }
+
   async function recover(recoveryKey: string, next: string) {
     const recovered = await recoverVault(header.value as EncryptedHeader, recoveryKey, next)
     await saveHeader(recovered.header)
@@ -691,6 +756,7 @@ export const useVaultStore = defineStore('vault', () => {
   async function erase() {
     await close()
     await eraseEverything()
+    dropFingerprint()
     header.value = undefined
     sentHeader.value = undefined
     remembered.value = false
@@ -703,6 +769,7 @@ export const useVaultStore = defineStore('vault', () => {
     header,
     encrypted,
     remembered,
+    fingerprint,
     revision,
     unsent,
     replacementUnsent,
@@ -740,6 +807,9 @@ export const useVaultStore = defineStore('vault', () => {
     join,
     moveInto,
     unlock,
+    unlockWithFingerprint,
+    prepareFingerprint,
+    disableFingerprint,
     recover,
     changePassphrase,
     setRemembered,

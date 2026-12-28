@@ -100,12 +100,11 @@ async function keyFromPassphrase(
   return importAes(raw as Bytes)
 }
 
-async function keyFromRecovery(normalizedKey: string, vaultId: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', utf8(normalizedKey), 'HKDF', false, [
-    'deriveKey',
-  ])
+/** Pour un secret déjà impossible à deviner, contrairement à une phrase. */
+async function keyFromSecret(secret: Bytes, vaultId: string, use: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey'])
   return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: utf8(vaultId), info: utf8('notes/secours') },
+    { name: 'HKDF', hash: 'SHA-256', salt: utf8(vaultId), info: utf8(use) },
     base,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -113,15 +112,18 @@ async function keyFromRecovery(normalizedKey: string, vaultId: string): Promise<
   )
 }
 
+const keyFromRecovery = (normalizedKey: string, vaultId: string) =>
+  keyFromSecret(utf8(normalizedKey), vaultId, 'notes/secours')
+
 async function wrapWithPassphrase(master: Bytes, passphrase: string, vaultId: string) {
   const kdf = { name: 'argon2id' as const, salt: toBase64(randomBytes(16)), ...KDF_DEFAULTS }
   const key = await keyFromPassphrase(passphrase, kdf)
   return { kdf, wrappedKey: toBase64(await seal(key, master, `${vaultId}/phrase`)) }
 }
 
-async function unwrap(key: CryptoKey, wrapped: string, context: string): Promise<Bytes> {
+async function unwrap(key: CryptoKey, wrapped: Bytes, context: string): Promise<Bytes> {
   try {
-    return await open(key, fromBase64(wrapped), context)
+    return await open(key, wrapped, context)
   } catch {
     throw new WrongSecretError()
   }
@@ -130,7 +132,7 @@ async function unwrap(key: CryptoKey, wrapped: string, context: string): Promise
 const masterFromPassphrase = async (header: EncryptedHeader, passphrase: string) =>
   unwrap(
     await keyFromPassphrase(passphrase, header.kdf),
-    header.wrappedKey,
+    fromBase64(header.wrappedKey),
     `${header.vaultId}/phrase`,
   )
 
@@ -159,6 +161,24 @@ export const unlockVault = async (
   passphrase: string,
 ): Promise<CryptoKey> => importAes(await masterFromPassphrase(header, passphrase))
 
+const keyFromDevice = (secret: Bytes, vaultId: string) =>
+  keyFromSecret(secret, vaultId, 'notes/empreinte')
+
+/**
+ * Vérifie la phrase, puis rend de quoi chiffrer la clé maîtresse avec un secret tenu par l'appareil.
+ * Le résultat reste sur cet appareil, jamais dans l'en-tête : il ne doit pas voyager avec le coffre.
+ */
+export async function prepareDeviceKey(header: EncryptedHeader, passphrase: string) {
+  const master = await masterFromPassphrase(header, passphrase)
+  return async (secret: Bytes) =>
+    seal(await keyFromDevice(secret, header.vaultId), master, `${header.vaultId}/empreinte`)
+}
+
+export async function unlockWithDevice(vaultId: string, wrapped: Bytes, secret: Bytes) {
+  const key = await keyFromDevice(secret, vaultId)
+  return importAes(await unwrap(key, wrapped, `${vaultId}/empreinte`))
+}
+
 export async function changePassphrase(
   header: EncryptedHeader,
   current: string,
@@ -177,7 +197,11 @@ export async function recoverVault(header: EncryptedHeader, typedKey: string, ne
   const normalized = normalizeRecoveryKey(typedKey)
   if (!normalized) throw new WrongSecretError()
   const recovery = await keyFromRecovery(normalized, header.vaultId)
-  const master = await unwrap(recovery, header.recoveryWrappedKey, `${header.vaultId}/secours`)
+  const master = await unwrap(
+    recovery,
+    fromBase64(header.recoveryWrappedKey),
+    `${header.vaultId}/secours`,
+  )
   const wrapped = await wrapWithPassphrase(master, next, header.vaultId)
   return { header: { ...header, updatedAt: Date.now(), ...wrapped }, key: await importAes(master) }
 }

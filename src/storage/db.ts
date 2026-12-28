@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Bytes } from '@/crypto/bytes'
 import type { VaultHeader, VaultKey } from '@/crypto/vault'
+import type { Passkey } from '@/utils/passkey'
 
 export type StoredTarget =
   | { kind: 'file'; handle: FileSystemFileHandle }
@@ -10,6 +11,12 @@ export type StoredTarget =
 export interface PreviousVault {
   vaultId: string
   key: VaultKey
+}
+
+/** La clé du coffre, chiffrée par un secret que l'appareil ne rend qu'après l'empreinte. */
+export interface Fingerprint extends Passkey {
+  vaultId: string
+  wrappedKey: Bytes
 }
 
 /** De quoi savoir si le changement de phrase ou de chiffrement est parti. */
@@ -25,6 +32,7 @@ interface Meta {
   sentHeader: SentHeader
   /** Présente seulement si on a choisi de rester déverrouillé sur cet appareil. */
   rememberedKey: CryptoKey
+  fingerprint: Fingerprint
   /**
    * Après un changement de chiffrement, de quoi lire l'ancienne copie distante avant de la
    * remplacer. Ne contient une vraie clé que si les notes ne sont plus chiffrées.
