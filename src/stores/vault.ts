@@ -516,15 +516,17 @@ export const useVaultStore = defineStore('vault', () => {
       : [...previousVaults, { vaultId: previous.vaultId, key: previousKey }].filter(
           (old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION,
         )
-    const kept = keptFromBoth(joining ?? [])
+    const { kept, copies } = keepFromBoth(joining ?? [])
     const replaced = new Map<Item, Item>(kept)
     const target = await targetFor?.(nextKey)
     const db = await database()
     const rows = await Promise.all(
-      [...items.values()].map(async (item) => ({
+      [...items.values(), ...copies].map(async (item) => ({
         id: item.id,
         sealed: await sealJson(nextKey, replaced.get(item) ?? item, item.id),
-        ...(replaced.has(item) ? { unsent: true as const } : unsentMark(item.id)),
+        ...(replaced.has(item) || copies.includes(item)
+          ? { unsent: true as const }
+          : unsentMark(item.id)),
       })),
     )
     const past = await Promise.all(
@@ -554,6 +556,10 @@ export const useVaultStore = defineStore('vault', () => {
     ])
     key = nextKey
     header.value = nextHeader
+    for (const copy of copies) {
+      items.set(copy.id, copy)
+      unsent.add(copy.id)
+    }
     for (const [before, after] of kept) {
       const now = items.get(before.id)!
       // Modifié pendant la conversion : cette frappe-là doit l'emporter aussi.
@@ -602,17 +608,29 @@ export const useVaultStore = defineStore('vault', () => {
   /**
    * Une suppression, ou une mise à la corbeille, décidée dans un coffre ne vaut pas pour un autre
    * sans rapport, qui peut avoir importé la même note : ce qui existe d'un côté ou de l'autre est
-   * gardé. Rend, pour chaque élément d'ici concerné, ce qui doit le remplacer.
+   * gardé. Rend ce qui doit remplacer des éléments d'ici, et les copies en conflit à ajouter.
    */
-  function keptFromBoth(theirs: Item[]) {
-    return theirs.flatMap((other): [Item, Item][] => {
+  function keepFromBoth(theirs: Item[]) {
+    const kept: [before: Item, after: Item][] = []
+    const copies: Item[] = []
+    for (const other of theirs) {
       const ours = items.get(other.id)
-      if (!ours || goneness(ours) === goneness(other)) return []
-      const alive = goneness(ours) > goneness(other) ? other : ours
+      if (!ours || goneness(ours) === goneness(other)) continue
+      let alive = goneness(ours) > goneness(other) ? other : ours
+      if (ours.type === 'note' && other.type === 'note') {
+        // Seule la mise à la corbeille est ignorée : les textes fusionnent comme d'habitude.
+        const restored = { ...ours, trashedAt: null }
+        const { changed } = mergeItems(new Map([[ours.id, restored]]), [
+          { ...other, trashedAt: null },
+        ])
+        alive = changed.find((item) => item.id === ours.id) ?? restored
+        copies.push(...changed.filter((item) => item.id !== ours.id && !items.has(item.id)))
+      }
       // Au-dessus des deux : aucun numéro déjà utilisé ici ne doit resservir.
       const versions = joinVersions(ours.versions, other.versions)
-      return [[ours, { ...alive, versions: bump({ ...alive, versions }).versions }]]
-    })
+      kept.push([ours, { ...alive, versions: bump({ ...alive, versions }).versions }])
+    }
+    return { kept, copies }
   }
 
   async function join(openedKey: VaultKey, joined: VaultContent) {

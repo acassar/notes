@@ -155,6 +155,10 @@ export class SyncEngine {
           const old = await decodeVault(previous, bytes)
           this.stopIfCancelled()
           this.merge(old.items)
+          // Un coffre a pu rejoindre l'ancienne forme avant qu'elle soit remplacée.
+          const now = this.local.header()
+          if (old.header.absorbed)
+            this.local.adoptHeader(mergeHeaders(now, { ...now, absorbed: old.header.absorbed }))
           return true
         }
         throw theirs.replaces?.includes(ours.vaultId)

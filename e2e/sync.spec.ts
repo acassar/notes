@@ -539,6 +539,7 @@ test('réunir : une note supprimée pour de bon dans un coffre reste si l’autr
   await writeNote(page, 'Supprimée ici', 'une')
   await writeNote(page, 'Supprimée là-bas', 'deux')
   await writeNote(page, 'Mise de côté ici', 'trois')
+  await writeNote(page, 'Divergente', 'quatre')
   await settings(page)
   const downloaded = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Enregistrer le coffre' }).click()
@@ -550,16 +551,28 @@ test('réunir : une note supprimée pour de bon dans un coffre reste si l’autr
   await other.locator('[data-test=coffre]').setInputFiles(path)
   await other.getByLabel('Phrase secrète de ce coffre').fill(OTHER_PASSPHRASE)
   await other.getByRole('button', { name: 'Importer', exact: true }).click()
-  await expect(other.getByText('Notes ajoutées ou mises à jour : 3.')).toBeVisible()
+  await expect(other.getByText('Notes ajoutées ou mises à jour : 4.')).toBeVisible()
   await destroy(other, 'Supprimée là-bas')
+  const edit = async (target: Page, title: string, text: string) => {
+    await noteLink(target, title).click()
+    await editorText(target).click()
+    await target.keyboard.type(text)
+  }
+  await other.getByRole('link', { name: 'Retour aux notes' }).click()
+  await edit(other, 'Divergente', 'LÀBAS ')
+  await settings(other)
   await connectTo(other, link)
   await expect(other.getByText('Tout est à jour')).toBeVisible()
 
   await destroy(page, 'Supprimée ici')
   await page.getByRole('link', { name: 'Retour aux notes' }).click()
-  await noteLink(page, 'Mise de côté ici').click()
-  await page.getByRole('button', { name: "Plus d'actions" }).click()
-  await page.getByRole('button', { name: 'Mettre à la corbeille' }).click()
+  // À la corbeille d'un seul côté : elle reste en place, sans perdre ce qui y a été ajouté.
+  for (const title of ['Mise de côté ici', 'Divergente']) {
+    await edit(page, title, 'AJOUT ')
+    await page.getByRole('button', { name: "Plus d'actions" }).click()
+    await page.getByRole('button', { name: 'Mettre à la corbeille' }).click()
+    await expect(noteLink(page, title)).toHaveCount(0)
+  }
   await settings(page)
   await connectTo(page, link)
   await page.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
@@ -569,9 +582,14 @@ test('réunir : une note supprimée pour de bon dans un coffre reste si l’autr
   await unlock(page)
   await other.getByRole('link', { name: 'Retour aux notes' }).click()
   await syncNow(other)
-  for (const device of [page, other])
+  for (const device of [page, other]) {
     for (const title of ['Supprimée ici', 'Supprimée là-bas', 'Mise de côté ici'])
       await expect(noteLink(device, title)).toBeVisible()
+    await expect(noteLink(device, 'Mise de côté ici')).toContainText('AJOUT')
+    await expect(noteLink(device, 'Divergente')).toHaveCount(2)
+    await expect(noteLink(device, 'Divergente').filter({ hasText: 'AJOUT' })).toHaveCount(1)
+    await expect(noteLink(device, 'Divergente').filter({ hasText: 'LÀBAS' })).toHaveCount(1)
+  }
   await server.stop()
 })
 
