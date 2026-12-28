@@ -65,6 +65,15 @@ synchroniseront plus. Tu pourras le restaurer pendant ${TRASH_DAYS} jours.`,
     act(folder, 'confirmer', 'Supprimer'),
   )
 
+const confirmMainRemoval = confirmation(
+  'Supprimer ton coffre et repartir d’un coffre vide ?',
+  `Son lien cessera aussitôt de marcher, et un nouveau le remplacera. Les notes déjà présentes sur tes
+appareils y restent : une fois rebranchés avec le nouveau lien, ils les renverront. Si aucun appareil ne les a,
+elles ne seront plus que dans la corbeille, pendant ${TRASH_DAYS} jours. L'ancien coffre ne se rouvre qu'avec
+l'ancien lien.`,
+  act(MAIN_VAULT, 'confirmer', 'Supprimer'),
+)
+
 const confirmErasure = ({ name, id }: TrashedVault) =>
   confirmation(
     `Effacer pour de bon le coffre « ${name} » ?`,
@@ -73,18 +82,20 @@ const confirmErasure = ({ name, id }: TrashedVault) =>
   )
 
 /** Son nouveau lien ouvrirait le coffre à qui le demande : il faut déjà connaître l'actuel. */
-const renewHidden = `<p>Colle le lien actuel, pour montrer que ce coffre est le tien. Un appareil déjà branché le donne, dans
+const renewMasked = (
+  vault: string,
+) => `<p>Colle le lien actuel, pour montrer que ce coffre est le tien. Un appareil déjà branché le donne, dans
 les réglages de l'app.</p>
 <form method="post">
-  <input type="hidden" name="coffre" value="${MAIN_VAULT}">
+  <input type="hidden" name="coffre" value="${escape(vault)}">
   <label>Lien actuel <input name="lien" type="password" autocomplete="off"></label>
   <button name="action" value="renouveler">Changer le lien</button>
 </form>`
 
 /** Repliées : on ne les fait pas par erreur. */
 const manage = (
-  vault: string,
-  renew = act(vault, 'renouveler', 'Changer le lien'),
+  { folder: vault, masked }: Pick<GuestVault, 'folder' | 'masked'>,
+  removal = REMOVAL,
 ) => `<details><summary>Gérer</summary>
 <p>Effacer les anciennes versions gardées par le serveur : à faire après avoir chiffré des notes qui ne
 l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Attends que la synchro soit à jour sur
@@ -92,9 +103,12 @@ tous les appareils, sinon la version à effacer reviendra. Les notes actuelles r
 ${act(vault, 'effacer', 'Effacer les anciennes versions')}
 <p>Changer le lien, s'il est perdu ou connu de quelqu'un : l'ancien ne marchera plus, et chaque appareil
 devra être rebranché avec le nouveau.</p>
-${renew}
-${vault === MAIN_VAULT ? '' : REMOVAL + act(vault, 'supprimer', 'Supprimer le coffre…')}
+${masked ? renewMasked(vault) : act(vault, 'renouveler', 'Changer le lien')}
+${removal && removal + act(vault, 'supprimer', 'Supprimer le coffre…')}
 </details>`
+
+const MAIN_REMOVAL = `<p>Supprimer ce coffre et repartir d'un coffre vide, avec un nouveau lien : c'est la
+solution si le lien masqué est perdu. L'ancien reste ${TRASH_DAYS} jours dans la corbeille.</p>`
 
 const stateOf = ({ saved }: Pick<GuestVault, 'saved'>) =>
   saved
@@ -102,7 +116,7 @@ const stateOf = ({ saved }: Pick<GuestVault, 'saved'>) =>
     : 'encore vide'
 
 const describe = (vault: GuestVault) =>
-  `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}${manage(vault.folder)}</li>`
+  `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}${manage(vault)}</li>`
 
 const describeTrashed = (
   vault: TrashedVault,
@@ -171,10 +185,10 @@ toi. L'appareil doit être connecté à Tailscale pour synchroniser.</p>
 <p>Tant qu'il est ici, tout administrateur de Home Assistant peut le lire.
 ${used ? '' : 'Tu pourras le masquer une fois un premier appareil synchronisé.'}</p>
 ${used ? maskLink(fingerprint) : ''}
-${manage(MAIN_VAULT)}`
+${manage({ folder: MAIN_VAULT, masked: false }, used ? MAIN_REMOVAL : '')}`
     : `<p>Il est masqué, et marche toujours. Pour brancher un autre appareil, reprends-le là où tu l'as rangé, ou
 dans les réglages de l'app sur un appareil déjà branché.</p>
-${manage(MAIN_VAULT, renewHidden)}`
+${manage({ folder: MAIN_VAULT, masked: true }, MAIN_REMOVAL)}`
 
 function ready(
   { host, expires }: Extract<Connection, { step: 'ready' }>,
@@ -306,8 +320,8 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
       return { done: 'Anciennes versions effacées. Pense aux sauvegardes de Home Assistant.' }
     }
     if (action === 'renouveler') {
-      if (vault.folder === MAIN_VAULT && !vaults.mayRenewMain(form.get('lien') ?? ''))
-        return { problem: "Rien n'a changé : ce n'est pas le lien actuel de ton coffre." }
+      if (!vaults.mayRenew(vault, form.get('lien') ?? ''))
+        return { problem: "Rien n'a changé : ce n'est pas le lien actuel de ce coffre." }
       const token = await vaults.renewLink(vault.folder)
       return vault.folder === MAIN_VAULT
         ? {
@@ -315,7 +329,18 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
           }
         : { done: `Le lien de ${vault.name} a changé. ${SEND_NOW}`, token }
     }
-    if (vault.folder !== MAIN_VAULT) {
+    if (vault.folder === MAIN_VAULT) {
+      // Un double clic ne doit pas supprimer aussi le coffre vide qui vient de le remplacer.
+      if (!vault.masked && !(await vaults.mainVaultUsed()))
+        return { problem: 'Ton coffre est déjà vide.' }
+      if (action === 'supprimer') return { confirm: confirmMainRemoval }
+      if (action === 'confirmer') {
+        await vaults.discard(MAIN_VAULT)
+        return {
+          done: `Ton ancien coffre est dans la corbeille pour ${TRASH_DAYS} jours. Un coffre vide l'a remplacé : son lien, plus bas, marche dans quelques secondes.`,
+        }
+      }
+    } else {
       if (action === 'supprimer') return { confirm: confirmRemoval(vault) }
       if (action === 'confirmer') {
         await vaults.discard(vault.folder)

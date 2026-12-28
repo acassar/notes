@@ -4,20 +4,42 @@ import { once } from 'node:events'
 const PAUSE_BEFORE_RESTART = 5000
 const GRACE = 3000
 
+export interface Restartable {
+  restart: () => void
+  /** Pour toucher à des fichiers qu'il pourrait réécrire. Il repart ensuite, même après un échec. */
+  whileStopped: <T>(operation: () => Promise<T>) => Promise<T>
+}
+
 /** Des programmes à garder en marche : chacun est relancé s'il s'arrête. */
 export class Processes {
   private readonly running = new Set<ChildProcess>()
   private stopping = false
 
   /** Rend de quoi l'arrêter pour qu'il reparte, avec ce qui a changé sur le disque. */
-  keep(command: string, args: string[], env: Record<string, string> = {}) {
-    let child = this.start(command, args, env, (next) => (child = next))
+  keep(command: string, args: string[], env: Record<string, string> = {}): Restartable {
+    /** Ce qui doit finir avant qu'il reparte. */
+    let work: Promise<unknown> = Promise.resolve()
+    let child = this.start(
+      command,
+      args,
+      env,
+      (next) => (child = next),
+      () => work,
+    )
+    const restart = () => {
+      const former = child
+      former.kill('SIGTERM')
+      // Un long transfert le retiendrait. Le couper est sans danger : un coffre s'écrit d'un bloc.
+      setTimeout(() => former.kill('SIGKILL'), GRACE)
+    }
     return {
-      restart: () => {
-        const former = child
-        former.kill('SIGTERM')
-        // Un long transfert le retiendrait. Le couper est sans danger : un coffre s'écrit d'un bloc.
-        setTimeout(() => former.kill('SIGKILL'), GRACE)
+      restart,
+      whileStopped: (operation) => {
+        const stopped = this.running.has(child) ? once(child, 'exit') : Promise.resolve()
+        const result = stopped.then(operation)
+        work = result.catch(() => {})
+        restart()
+        return result
       },
     }
   }
@@ -27,6 +49,7 @@ export class Processes {
     args: string[],
     env: Record<string, string>,
     replaced: (child: ChildProcess) => void,
+    pending: () => Promise<unknown> = () => Promise.resolve(),
   ): ChildProcess {
     const child = spawn(command, args, {
       env: { ...process.env, ...env },
@@ -41,8 +64,9 @@ export class Processes {
       this.running.delete(child)
       if (this.stopping) return
       console.error(`${command} s'est arrêté (${reason}), nouvel essai dans quelques secondes.`)
-      setTimeout(() => {
-        if (!this.stopping) replaced(this.start(command, args, env, replaced))
+      setTimeout(async () => {
+        await pending()
+        if (!this.stopping) replaced(this.start(command, args, env, replaced, pending))
       }, PAUSE_BEFORE_RESTART)
     }
     child.once('error', (error) => onEnd(error.message))

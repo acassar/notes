@@ -8,6 +8,9 @@
  * combien d'heures. Compter plutôt que noter une date évite qu'une horloge déréglée, ou une vieille
  * sauvegarde qu'on restaure, l'efface trop tôt. Le dossier, lui, ne bouge pas : une sauvegarde peut
  * être en train de le copier.
+ *
+ * Le coffre principal supprimé suit le même chemin, sous l'empreinte de son lien. Restauré, il revient
+ * parmi les autres, où ce lien l'ouvre de nouveau, sans avoir à le connaître ici.
  */
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -20,6 +23,9 @@ export const TRASH_DAYS = 30
 const TRASH_HOURS = TRASH_DAYS * 24
 const HOUR = 60 * 60_000
 const ERASING = '.efface'
+/** Fichier vide : le lien de ce coffre avait été masqué, et doit rester inconnu de qui l'héberge. */
+const MASKED = 'masque'
+const FORMER_MAIN = 'Ancien coffre principal'
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
 const entriesOf = (folder: string) =>
@@ -35,9 +41,11 @@ export interface GuestVault {
   folder: string
   /** Null tant que rien n'y a été envoyé. */
   saved: { bytes: number; at: Date } | null
+  /** Pour changer son lien, il faut connaître l'actuel. */
+  masked: boolean
 }
 
-export interface TrashedVault extends Omit<GuestVault, 'folder'> {
+export interface TrashedVault extends Omit<GuestVault, 'folder' | 'masked'> {
   id: string
   /** Quand il sera effacé pour de bon. */
   erasedOn: Date
@@ -123,6 +131,30 @@ export class GuestVaults {
     })
   }
 
+  /**
+   * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien. Le serveur doit être
+   * arrêté. À relancer après une coupure : ce qui reste à déplacer l'est alors.
+   */
+  discardMain(fingerprint: string, masked: boolean) {
+    return this.inTurn(async () => {
+      const target = join(this.trashFolder, fingerprint)
+      await mkdir(join(target, 'historique'), { recursive: true })
+      await this.forgetAge(fingerprint)
+      // Avant les notes : à aucun moment elles ne sont là sans leur protection.
+      if (masked) await writeFile(join(target, MASKED), '', { flush: true })
+      await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
+      await syncFolder(target)
+      for (const version of await entriesOf(join(this.root, 'historique')))
+        await rename(join(this.root, 'historique', version), join(target, 'historique', version))
+      await rename(join(this.root, 'notes.coffre'), join(target, 'notes.coffre')).catch((error) => {
+        if (!isMissing(error)) throw error
+      })
+      await syncFolder(target)
+      await syncFolder(this.trashFolder)
+      await syncFolder(this.root)
+    })
+  }
+
   /** Remet un coffre en place, avec le même lien. Rend son nom, changé s'il a été repris. */
   restore(id: string): Promise<string | null> {
     return this.inTurn(async () => {
@@ -139,6 +171,8 @@ export class GuestVaults {
         await writeFile(join(path, 'nom.tmp'), `${free}\n`, { flush: true })
         await rename(join(path, 'nom.tmp'), join(path, 'nom'))
       }
+      // L'ancien coffre principal peut y être le premier.
+      await mkdir(this.folder, { recursive: true })
       await this.move(path, join(this.folder, id))
       // Le coffre est en place : un reste sans importance ne doit pas faire croire à un échec.
       await this.forgetAge(id).catch((error) => console.error('Corbeille :', error))
@@ -242,14 +276,22 @@ export class GuestVaults {
 
   private async describe(folder: string): Promise<GuestVault> {
     const path = join(this.root, folder)
-    const [name, file] = await Promise.all([
+    const [name, file, masked] = await Promise.all([
       readFile(join(path, 'nom'), 'utf8').catch(() => ''),
       stat(join(path, 'notes.coffre')).catch(() => null),
+      stat(join(path, MASKED)).then(
+        () => true,
+        (error) => {
+          // Dans le doute, le lien reste protégé.
+          return !isMissing(error)
+        },
+      ),
     ])
     return {
       name: name.trim() || UNNAMED,
       folder,
       saved: file && { bytes: file.size, at: file.mtime },
+      masked,
     }
   }
 }

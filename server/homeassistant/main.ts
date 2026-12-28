@@ -56,7 +56,7 @@ processes.keep('tailscaled', [
 ])
 
 const tailscale = new Tailscale(socket, `http://127.0.0.1:${SYNC_PORT}`)
-const vaults = new Vaults(vaultFolder, access, () => server.restart())
+const vaults = new Vaults(vaultFolder, access, server)
 const page = createPage({
   vaults,
   connection: () => tailscale.connection,
