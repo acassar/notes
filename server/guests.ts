@@ -9,10 +9,11 @@
  * sauvegarde qu'on restaure, l'efface trop tôt. Le dossier, lui, ne bouge pas : une sauvegarde peut
  * être en train de le copier.
  */
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { syncFolder, VaultStorage } from './storage.ts'
+import { fingerprintOf } from './token.ts'
 
 /** Le temps de changer d'avis avant qu'un coffre supprimé soit effacé. */
 export const TRASH_DAYS = 30
@@ -28,7 +29,6 @@ const entriesOf = (folder: string) =>
   })
 /** Les coffres créés depuis l'app par une version précédente n'ont pas de nom. */
 const UNNAMED = '(sans nom)'
-const idOf = (token: string) => createHash('sha256').update(token).digest('hex')
 
 export interface GuestVault {
   name: string
@@ -61,7 +61,7 @@ export class GuestVaults {
 
   /** Relu à chaque demande : un coffre ajouté ou retiré l'est tout de suite, sans redémarrer. */
   async find(token: string): Promise<VaultStorage | null> {
-    const id = idOf(token)
+    const id = fingerprintOf(token)
     const path = join(this.folder, id)
     try {
       await stat(path)
@@ -91,7 +91,7 @@ export class GuestVaults {
     const names = (await this.list()).map((vault) => vault.name.toLowerCase())
     if (names.includes(name.toLowerCase())) throw new Error(`Il y a déjà un coffre « ${name} ».`)
     const token = randomBytes(32).toString('hex')
-    const path = join(this.folder, idOf(token))
+    const path = join(this.folder, fingerprintOf(token))
     // Préparé à côté puis renommé : une coupure ne laisse pas un coffre ouvert et sans nom.
     const temporary = `${path}.tmp`
     try {
@@ -108,7 +108,7 @@ export class GuestVaults {
   /** Un nouveau jeton pour un coffre de `list` : l'ancien n'ouvre plus rien. */
   async renew(folder: string) {
     const token = randomBytes(32).toString('hex')
-    await rename(join(this.folder, basename(folder)), join(this.folder, idOf(token)))
+    await rename(join(this.folder, basename(folder)), join(this.folder, fingerprintOf(token)))
     return token
   }
 

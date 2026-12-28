@@ -37,6 +37,24 @@ connexion affiché par l'add-on. Fais de même sur les autres appareils, avec le
 - Hors de Tailscale, l'app garde tout sur l'appareil et synchronise dès que le serveur redevient
   joignable.
 
+## Masquer ton lien
+
+La page de l'add-on est ouverte à tous les administrateurs de Home Assistant. Une fois ton lien rangé en
+lieu sûr, clique sur « Je l'ai mis en lieu sûr, le masquer ». Il marche toujours, mais le serveur n'en
+garde qu'une empreinte, qui ne permet pas de le retrouver.
+
+- **Pour le revoir**, ouvre les réglages de l'app sur un appareil déjà branché.
+- **Pour en changer**, il faut coller le lien actuel. Le nouveau s'affiche jusqu'à ce que tu le masques.
+- **S'il est perdu et qu'aucun appareil n'est branché**, ton coffre n'est plus joignable par l'app. Il
+  reste dans les sauvegardes de Home Assistant, voir « Retrouver ou effacer d'anciennes versions ».
+- **S'il a pu être vu, ou si une sauvegarde a été faite avant**, change-le, rebranche tes appareils, puis
+  masque le nouveau.
+
+Ce que ça ne protège pas : un administrateur de Home Assistant peut télécharger une sauvegarde, qui
+contient les coffres, et l'effacer ou la remplacer. **Seul le chiffrement l'empêche de lire tes notes** :
+s'il n'est pas activé, active-le dans l'app, puis efface les anciennes versions. Il peut aussi changer
+le lien d'un coffre ouvert à quelqu'un d'autre, et donc télécharger ce coffre.
+
 ## Ouvrir un coffre à quelqu'un
 
 1. Sur la page de l'add-on, donne un nom et ouvre un coffre. Envoie le lien affiché à la personne :
@@ -74,7 +92,8 @@ Ton propre coffre, celui du premier lien de la page, ne se supprime pas ainsi.
   ancienne version **et** connaît l'ancienne phrase, ça ne suffit pas : la clé du coffre n'a pas changé.
   Crée alors un nouveau coffre et importes-y tes notes en Markdown.
 
-Un lien perdu, ou connu de quelqu'un, se change au même endroit.
+Un lien perdu, ou connu de quelqu'un, se change au même endroit. Pour le tien, une fois masqué, il faut
+encore le connaître.
 
 ## Adresse, sauvegardes et mises à jour
 

@@ -1,8 +1,9 @@
 /** Le serveur de synchro décrit dans docs/protocole-serveur.md. Il range le coffre sans l'ouvrir. */
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GuestVaults } from './guests.ts'
 import { etagOf, type VaultStorage } from './storage.ts'
+import { fingerprintOf } from './token.ts'
 
 export const VAULT_PATH = '/api/coffre'
 /** Adresse des coffres créés depuis l'app par une version précédente. */
@@ -10,9 +11,9 @@ const FORMER_GUESTS_PATH = '/api/coffres'
 export const HEALTH_PATH = '/api/sante'
 
 export interface ServerOptions {
-  /** Le coffre principal, et son jeton. */
+  /** Le coffre principal, et l'empreinte de son jeton. */
   storage: VaultStorage
-  token: string
+  fingerprint: string
   /** Ceux des autres personnes, chacun avec le sien. */
   guests: GuestVaults
   maxBytes: number
@@ -23,8 +24,6 @@ const TRANSFERS_AT_ONCE = 4
 const TRANSFERS_PER_VAULT = 2
 /** Un appareil parti sans prévenir rend sa place. */
 const IDLE_TIMEOUT = 60_000
-
-const digest = (text: string) => createHash('sha256').update(text).digest()
 
 const tokenOf = (request: IncomingMessage) =>
   /^Bearer ([0-9a-f]{64})$/.exec(request.headers.authorization ?? '')?.[1]
@@ -47,11 +46,15 @@ async function readBody(request: IncomingMessage, maxBytes: number) {
   return size > maxBytes ? null : Buffer.concat(chunks)
 }
 
-export function createVaultServer({ storage, token, guests, maxBytes }: ServerOptions) {
+export function createVaultServer({ storage, fingerprint, guests, maxBytes }: ServerOptions) {
   // Comparer des empreintes, en temps constant : la durée de réponse ne dit rien du jeton.
-  const expectedAuthorization = digest(`Bearer ${token}`)
-  const authorized = (request: IncomingMessage) =>
-    timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuthorization)
+  const expected = Buffer.from(fingerprint)
+  function authorized({ headers: { authorization = '' } }: IncomingMessage) {
+    if (!authorization.startsWith('Bearer ')) return false
+    const given = Buffer.from(fingerprintOf(authorization.slice('Bearer '.length)))
+    // Un fichier « jeton » abîmé à la main n'ouvre rien, mais n'arrête pas les autres coffres.
+    return given.length === expected.length && timingSafeEqual(given, expected)
+  }
 
   const transfers = new Map<VaultStorage, number>()
 
