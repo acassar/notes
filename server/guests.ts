@@ -28,6 +28,14 @@ const MASKED = 'masque'
 const FORMER_MAIN = 'Ancien coffre principal'
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
+const exists = (path: string) =>
+  stat(path).then(
+    () => true,
+    (error) => {
+      if (isMissing(error)) return false
+      throw error
+    },
+  )
 const entriesOf = (folder: string) =>
   readdir(folder).catch((error) => {
     if (isMissing(error)) return []
@@ -133,7 +141,8 @@ export class GuestVaults {
 
   /**
    * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien. Le serveur doit être
-   * arrêté. Les notes partent en dernier : tant qu'elles sont là, rien n'est supprimé.
+   * arrêté. Le départ des notes décide de tout : coupé avant, rien n'est supprimé ; coupé après,
+   * `repairMain` termine.
    */
   discardMain(fingerprint: string, masked: boolean) {
     return this.inTurn(async () => {
@@ -144,31 +153,42 @@ export class GuestVaults {
       if (masked) await writeFile(join(target, MASKED), '', { flush: true })
       await writeFile(join(target, 'nom'), `${FORMER_MAIN}\n`, { flush: true })
       await syncFolder(target)
-      for (const version of await entriesOf(join(this.root, 'historique')))
-        await rename(join(this.root, 'historique', version), join(target, 'historique', version))
+      await syncFolder(this.trashFolder)
       await rename(join(this.root, 'notes.coffre'), join(target, 'notes.coffre')).catch((error) => {
         if (!isMissing(error)) throw error
       })
       await syncFolder(target)
-      await syncFolder(this.trashFolder)
       await syncFolder(this.root)
+      await this.moveHistory(this.root, target)
     })
   }
 
-  /** Vrai si les notes du coffre principal sont parties, mais que son lien n'a pas été remplacé. */
-  async mainDiscardInterrupted(fingerprint: string) {
-    const exists = (path: string) =>
-      stat(path).then(
-        () => true,
-        (error) => {
-          if (isMissing(error)) return false
-          throw error
-        },
-      )
-    return (
-      (await exists(join(this.trashFolder, fingerprint, 'notes.coffre'))) &&
-      !(await exists(join(this.root, 'notes.coffre')))
-    )
+  /**
+   * Au démarrage, avant de lancer le serveur : règle une suppression du coffre principal coupée net.
+   * Rend vrai si elle est maintenant faite, et qu'il faut donc un nouveau lien.
+   */
+  async repairMain(fingerprint: string, masked: boolean) {
+    const target = join(this.trashFolder, fingerprint)
+    if (!(await exists(target))) return false
+    if (await exists(join(target, 'notes.coffre'))) {
+      if (await exists(join(this.root, 'notes.coffre'))) return false
+      await this.discardMain(fingerprint, masked)
+      return true
+    }
+    // Les notes ne sont pas parties. La version 1.3.0 déplaçait l'historique avant elles : il
+    // disparaîtrait avec la corbeille.
+    await mkdir(join(this.root, 'historique'), { recursive: true })
+    await this.moveHistory(target, this.root)
+    await rm(target, { recursive: true })
+    await this.forgetAge(fingerprint)
+    return false
+  }
+
+  private async moveHistory(from: string, to: string) {
+    for (const version of await entriesOf(join(from, 'historique')))
+      await rename(join(from, 'historique', version), join(to, 'historique', version))
+    await syncFolder(join(to, 'historique'))
+    await syncFolder(join(from, 'historique'))
   }
 
   /** Remet un coffre en place, avec le même lien. Rend son nom, changé s'il a été repris. */

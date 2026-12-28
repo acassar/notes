@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -311,19 +311,38 @@ describe("page de l'add-on", () => {
       expect(await renew(MAIN)).toContain('pas le lien actuel')
     })
 
-    it('se termine au démarrage suivant après une coupure', async () => {
-      const url = await open()
-      await writeFile(join(folder, 'jeton'), MAIN)
-      // Coupé avant le départ des notes : rien n'est supprimé.
-      await mkdir(join(folder, 'corbeille', fingerprintOf(MAIN)), { recursive: true })
-      expect((await loadMainAccess(folder)).token).toBe(MAIN)
-      // Coupé entre leur départ et le nouveau lien.
-      await guests.discardMain(fingerprintOf(MAIN), true)
-      const { token } = await loadMainAccess(folder)
-      expect(token).not.toBe(MAIN)
-      expect((await loadMainAccess(folder)).token).toBe(token)
-      await restore(url)
-      expect((await (await guests.find(MAIN))!.read())!.toString()).toBe('contenu')
+    describe('coupé net', () => {
+      const id = fingerprintOf(MAIN)
+      const trashed = () => join(folder, 'corbeille', id)
+      beforeEach(async () => {
+        await open()
+        await writeFile(join(folder, 'jeton'), MAIN)
+        await mkdir(join(trashed(), 'historique'), { recursive: true })
+        await writeFile(join(trashed(), 'nom'), 'Ancien coffre principal')
+      })
+
+      it('avant le départ des notes, garde tout, même l’historique déjà déplacé', async () => {
+        await rename(
+          join(folder, 'historique', '1.coffre'),
+          join(trashed(), 'historique', '1.coffre'),
+        )
+        await writeFile(join(folder, 'corbeille', `${id}_5`), '')
+        expect((await loadMainAccess(folder)).token).toBe(MAIN)
+        expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
+        expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
+        expect(await readdir(join(folder, 'corbeille'))).toEqual([])
+      })
+
+      it('après leur départ, finit au démarrage suivant, avec l’historique', async () => {
+        await rename(join(folder, 'notes.coffre'), join(trashed(), 'notes.coffre'))
+        const { token } = await loadMainAccess(folder)
+        expect(token).not.toBe(MAIN)
+        expect((await loadMainAccess(folder)).token).toBe(token)
+        expect(await readdir(join(folder, 'historique'))).toEqual([])
+        await guests.restore(id)
+        expect((await (await guests.find(MAIN))!.read())!.toString()).toBe('contenu')
+        expect(await readdir(join(folder, 'coffres', id, 'historique'))).toEqual(['1.coffre'])
+      })
     })
   })
 

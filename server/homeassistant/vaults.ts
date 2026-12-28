@@ -16,13 +16,14 @@ import type { Restartable } from './processes.ts'
 export const MAIN_VAULT = ''
 
 /**
- * À appeler avant de lancer le serveur. Finit une suppression du coffre principal coupée net : l'ancien
+ * À appeler avant de lancer le serveur. Règle une suppression du coffre principal coupée net : l'ancien
  * lien rouvrirait sinon un coffre vide.
  */
 export async function loadMainAccess(folder: string) {
   const access = await loadAccess(folder)
-  const interrupted = await new GuestVaults(folder).mainDiscardInterrupted(access.fingerprint)
-  return interrupted ? createAccess(folder) : access
+  const guests = new GuestVaults(folder)
+  const discarded = await guests.repairMain(access.fingerprint, access.token === null)
+  return discarded ? createAccess(folder) : access
 }
 
 /** Le jeton, collé seul ou à la fin du lien. */
