@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { ArrowLeft } from '@lucide/vue'
 import PlaceBadge from '@/components/PlaceBadge.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
@@ -24,6 +24,7 @@ import type { ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, encodeVault, readHeader } from '@/sync/vaultFile'
 import { download, today } from '@/utils/download'
 import { fullDate, plural } from '@/utils/format'
+import { canUsePasskey, NoSecretError } from '@/utils/passkey'
 
 const vault = useVaultStore()
 const sync = useSyncStore()
@@ -113,7 +114,7 @@ async function joinOtherVault() {
   let key: VaultKey | null = null
   if (!isPlain(found)) {
     const change = vault.encrypted
-      ? "Cet appareil s'ouvrira avec la phrase secrète et la clé de secours de ce coffre. Garde les anciennes pour tes anciennes sauvegardes."
+      ? `Cet appareil s'ouvrira avec la phrase secrète et la clé de secours de ce coffre. Garde les anciennes pour tes anciennes sauvegardes.${vault.fingerprint ? " L'empreinte sera à réactiver." : ''}`
       : "Les notes d'ici seront chiffrées. Sans la phrase secrète de ce coffre ni sa clé de secours, elles seront perdues. Les copies lisibles faites avant le restent : pense à les supprimer."
     key = await askKey(found, { ...ask, warnings: [...risks, change] })
   } else if (vault.encrypted) {
@@ -264,6 +265,48 @@ async function changePassphrase(next: string) {
   } finally {
     busy.value = false
   }
+}
+
+const fingerprintPossible = ref(false)
+onMounted(async () => (fingerprintPossible.value = await canUsePasskey()))
+const fingerprintProblem = ref('')
+
+async function enableFingerprint() {
+  fingerprintProblem.value = ''
+  const passphrase = await askText({
+    title: "Déverrouiller par l'empreinte ?",
+    message:
+      "Ton appareil va enregistrer une clé d'accès « Notes » : ne la supprime pas de ton gestionnaire de mots de passe. Garde ta phrase secrète, elle servira encore, par exemple sur un nouvel appareil.",
+    warnings: [
+      "Selon l'appareil, le visage ou le code de l'écran marchent aussi : qui connaît ce code pourra lire tes notes.",
+    ],
+    label: 'Phrase secrète',
+    type: 'password',
+    action: 'Activer',
+  })
+  if (!passphrase) return
+  busy.value = true
+  try {
+    await vault.enableFingerprint(passphrase)
+    showToast('Empreinte activée.')
+  } catch (error) {
+    if (error instanceof WrongSecretError)
+      fingerprintProblem.value = "Ce n'est pas la bonne phrase secrète."
+    else if (error instanceof DOMException && error.name === 'NotAllowedError')
+      fingerprintProblem.value = "L'empreinte n'a pas été reconnue, ou la demande a été annulée."
+    else {
+      if (!(error instanceof NoSecretError)) console.error(error)
+      fingerprintProblem.value =
+        "Ce navigateur ou ce gestionnaire de mots de passe ne sait pas protéger le coffre avec l'empreinte. Ta phrase secrète marche toujours."
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+async function disableFingerprint() {
+  await vault.disableFingerprint()
+  showToast('Empreinte désactivée.')
 }
 
 // --- Chiffrer, ou ne plus chiffrer ----------------------------------------------------------------
@@ -508,6 +551,23 @@ async function erase() {
             <option :value="0">Jamais tant que l'app est ouverte</option>
           </select>
         </label>
+        <div v-if="fingerprintPossible || vault.fingerprint" class="choice">
+          <h3>Empreinte</h3>
+          <p class="hint">
+            {{
+              vault.fingerprint
+                ? 'Elle ouvre tes notes sur cet appareil. Ta phrase secrète marche toujours.'
+                : 'Pour ouvrir tes notes sur cet appareil sans taper ta phrase secrète.'
+            }}
+          </p>
+          <button v-if="vault.fingerprint" class="button" @click="disableFingerprint">
+            Ne plus utiliser l'empreinte
+          </button>
+          <button v-else class="button" :disabled="busy" @click="enableFingerprint">
+            Déverrouiller par empreinte
+          </button>
+          <p v-if="fingerprintProblem" class="problem" role="alert">{{ fingerprintProblem }}</p>
+        </div>
         <details>
           <summary>Changer la phrase secrète</summary>
           <NewPassphrase action="Changer la phrase" :busy @submit="changePassphrase">

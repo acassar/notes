@@ -86,6 +86,12 @@ server/      serveur de synchro, sans dépendance, lancé tel quel par Node
 - **Chiffrement.** Une clé maîtresse aléatoire chiffre tout en AES-256-GCM. La phrase secrète (via
   Argon2id, 64 Mio) et la clé de secours chiffrent chacune cette clé maîtresse. Changer de phrase ne
   change pas la clé maîtresse : une ancienne copie du coffre s'ouvre encore avec l'ancienne phrase.
+- **Empreinte.** Au choix, sur chaque appareil. Une clé d'accès (WebAuthn) rend, après l'empreinte, le
+  visage ou le code de l'écran, un secret (extension PRF) qui chiffre une copie de la clé maîtresse.
+  Cette copie reste sur l'appareil et ne part jamais dans le fichier ni sur le serveur. L'option
+  n'apparaît que si l'appareil sait vérifier une empreinte, et l'activation échoue proprement si le
+  gestionnaire de mots de passe ne gère pas PRF. Sur Android : Chrome, ou Firefox 149 et plus, avec
+  Google Password Manager. La clé d'accès est liée au domaine : en changer oblige à la réactiver.
 - **Sans chiffrement.** Même code, avec la valeur `NO_ENCRYPTION` à la place de la clé. Changer
   d'avis crée un nouveau coffre, qui remplace la copie synchronisée. Les autres appareils doivent
   alors rouvrir les notes.

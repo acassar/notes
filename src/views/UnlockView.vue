@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { LockKeyhole } from '@lucide/vue'
+import { Fingerprint, LockKeyhole } from '@lucide/vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
 import { confirmAction } from '@/composables/useDialogs'
 import { WrongSecretError } from '@/crypto/vault'
 import { getMeta } from '@/storage/db'
 import { useVaultStore } from '@/stores/vault'
+import { NoSecretError } from '@/utils/passkey'
 
 const vault = useVaultStore()
 const passphrase = ref('')
@@ -21,6 +22,10 @@ async function attempt(work: () => Promise<void>, wrongSecret: string) {
   try {
     await work()
   } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotAllowedError') {
+      problem.value = "L'empreinte n'a pas été reconnue, ou la demande a été annulée."
+      return
+    }
     if (!(error instanceof WrongSecretError)) console.error(error)
     problem.value =
       error instanceof WrongSecretError
@@ -36,6 +41,15 @@ const unlock = () =>
     () => vault.unlock(passphrase.value, remember.value),
     "Ce n'est pas la bonne phrase secrète.",
   )
+const unlockWithFingerprint = () =>
+  attempt(async () => {
+    try {
+      await vault.unlockWithFingerprint()
+    } catch (error) {
+      if (!(error instanceof NoSecretError)) throw error
+      problem.value = "L'empreinte n'ouvre plus ce coffre. Utilise ta phrase secrète."
+    }
+  }, "L'empreinte n'ouvre plus ce coffre. Utilise ta phrase secrète.")
 const recover = (next: string) =>
   attempt(() => vault.recover(recoveryKey.value, next), "Ce n'est pas la bonne clé de secours.")
 
@@ -61,6 +75,16 @@ async function erase() {
       <h1>{{ forgotten ? 'Retrouver tes notes' : 'Tes notes sont verrouillées' }}</h1>
 
       <form v-if="!forgotten" @submit.prevent="unlock">
+        <button
+          v-if="vault.fingerprint"
+          type="button"
+          class="button primary"
+          :disabled="busy"
+          @click="unlockWithFingerprint"
+        >
+          <Fingerprint :size="20" />
+          Utiliser l'empreinte
+        </button>
         <label class="field">
           Phrase secrète
           <input
@@ -68,7 +92,7 @@ async function erase() {
             type="password"
             autocomplete="current-password"
             required
-            autofocus
+            :autofocus="!vault.fingerprint"
           />
         </label>
         <label class="check">
@@ -79,7 +103,7 @@ async function erase() {
           </span>
         </label>
         <p v-if="problem" class="problem" role="alert">{{ problem }}</p>
-        <button class="button primary" :disabled="busy">
+        <button class="button" :class="{ primary: !vault.fingerprint }" :disabled="busy">
           {{ busy ? 'Déverrouillage…' : 'Déverrouiller' }}
         </button>
         <button type="button" class="link" @click="((forgotten = true), (problem = ''))">
