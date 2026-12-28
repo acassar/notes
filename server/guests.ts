@@ -3,9 +3,11 @@
  * `coffres/<empreinte de son jeton>`. L'existence du dossier vaut autorisation ; le supprimer la
  * retire. Le jeton lui-même n'est jamais écrit.
  *
- * Un coffre supprimé attend dans `corbeille/<empreinte>_<heures passées là>` : le déplacer suffit à
- * fermer son lien, et le remettre à sa place le rouvre. Compter les heures plutôt que noter une date
- * évite qu'une horloge déréglée, ou une vieille sauvegarde qu'on restaure, l'efface trop tôt.
+ * Un coffre supprimé attend dans `corbeille/<empreinte>` : le déplacer suffit à fermer son lien, et le
+ * remettre à sa place le rouvre. À côté, le nom d'un fichier vide, `<empreinte>_<heures>`, dit depuis
+ * combien d'heures. Compter plutôt que noter une date évite qu'une horloge déréglée, ou une vieille
+ * sauvegarde qu'on restaure, l'efface trop tôt. Le dossier, lui, ne bouge pas : une sauvegarde peut
+ * être en train de le copier.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -16,6 +18,7 @@ import { syncFolder, VaultStorage } from './storage.ts'
 export const TRASH_DAYS = 30
 const TRASH_HOURS = TRASH_DAYS * 24
 const HOUR = 60 * 60_000
+const ERASING = '.efface'
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
 const entriesOf = (folder: string) =>
@@ -114,7 +117,9 @@ export class GuestVaults {
     return this.inTurn(async () => {
       await mkdir(this.trashFolder, { recursive: true })
       const id = basename(folder)
-      await this.move(join(this.folder, id), join(this.trashFolder, `${id}_0`))
+      // Reste d'une restauration coupée net : le délai repart de zéro.
+      await this.forgetAge(id)
+      await this.move(join(this.folder, id), join(this.trashFolder, id))
     })
   }
 
@@ -135,6 +140,8 @@ export class GuestVaults {
         await rename(join(path, 'nom.tmp'), join(path, 'nom'))
       }
       await this.move(path, join(this.folder, id))
+      // Le coffre est en place : un reste sans importance ne doit pas faire croire à un échec.
+      await this.forgetAge(id).catch((error) => console.error('Corbeille :', error))
       return free
     })
   }
@@ -145,7 +152,7 @@ export class GuestVaults {
       const vault = await this.findTrashed(id)
       if (!vault) return null
       const { name } = await this.describe(vault.folder)
-      await this.eraseTrashed(vault)
+      await this.eraseTrashed(vault.id)
       return name
     })
   }
@@ -153,12 +160,10 @@ export class GuestVaults {
   /** Les coffres supprimés qu'on peut encore restaurer, le prochain effacé en premier. */
   trash(): Promise<TrashedVault[]> {
     return this.inTurn(async () => {
-      const vaults = (await this.trashed())
-        .filter(({ hours }) => hours < TRASH_HOURS)
-        .map(async ({ id, hours, folder }) => {
-          const { name, saved } = await this.describe(folder)
-          return { id, name, saved, erasedOn: new Date(Date.now() + (TRASH_HOURS - hours) * HOUR) }
-        })
+      const vaults = (await this.trashed()).map(async ({ id, hours, folder }) => {
+        const { name, saved } = await this.describe(folder)
+        return { id, name, saved, erasedOn: new Date(Date.now() + (TRASH_HOURS - hours) * HOUR) }
+      })
       return (await Promise.all(vaults)).toSorted((a, b) => +a.erasedOn - +b.erasedOn)
     })
   }
@@ -166,15 +171,21 @@ export class GuestVaults {
   /** À appeler chaque heure : vieillit la corbeille, et efface ce qui a passé son délai. */
   ageTrash() {
     return this.inTurn(async () => {
+      for (const entry of await entriesOf(this.trashFolder))
+        // Effacements coupés net.
+        if (entry.endsWith(ERASING))
+          await rm(join(this.trashFolder, entry), { recursive: true, force: true }).catch((error) =>
+            console.error('Corbeille :', error),
+          )
       for (const vault of await this.trashed())
         try {
           const hours = vault.hours + 1
-          if (hours >= TRASH_HOURS) await this.eraseTrashed(vault)
-          else
-            await rename(
-              join(this.root, vault.folder),
-              join(this.trashFolder, `${vault.id}_${hours}`),
-            )
+          if (hours >= TRASH_HOURS) await this.eraseTrashed(vault.id)
+          else {
+            const age = join(this.trashFolder, `${vault.id}_${hours}`)
+            if (vault.hours) await rename(join(this.trashFolder, `${vault.id}_${vault.hours}`), age)
+            else await writeFile(age, '')
+          }
         } catch (error) {
           // Un coffre récalcitrant ne doit pas retenir les autres.
           console.error('Corbeille :', error)
@@ -182,23 +193,30 @@ export class GuestVaults {
     })
   }
 
-  private async eraseTrashed({ id, folder }: { id: string; folder: string }) {
-    // D'abord marqué comme échu : effacé à moitié, il ne doit plus pouvoir être restauré.
-    const expired = join(this.trashFolder, `${id}_${TRASH_HOURS}`)
-    await rename(join(this.root, folder), expired)
-    await rm(expired, { recursive: true, force: true })
+  private async eraseTrashed(id: string) {
+    // D'abord renommé : effacé à moitié, il ne doit plus pouvoir être restauré.
+    const erasing = join(this.trashFolder, `${id}${ERASING}`)
+    await rename(join(this.trashFolder, id), erasing)
+    await rm(erasing, { recursive: true, force: true })
+    await this.forgetAge(id)
+  }
+
+  private async forgetAge(id: string) {
+    for (const entry of await entriesOf(this.trashFolder))
+      if (entry.startsWith(`${id}_`)) await rm(join(this.trashFolder, entry), { force: true })
   }
 
   private async findTrashed(id: string) {
-    return (await this.trashed()).find((vault) => vault.id === id && vault.hours < TRASH_HOURS)
+    return (await this.trashed()).find((vault) => vault.id === id)
   }
 
   private async trashed() {
-    return (await entriesOf(this.trashFolder))
-      .filter((entry) => /^[0-9a-f]{64}_\d+$/.test(entry))
-      .map((entry) => {
-        const [id, hours] = entry.split('_') as [string, string]
-        return { id, hours: Number(hours), folder: `corbeille/${entry}` }
+    const entries = await entriesOf(this.trashFolder)
+    return entries
+      .filter((entry) => /^[0-9a-f]{64}$/.test(entry))
+      .map((id) => {
+        const age = entries.find((entry) => entry.startsWith(`${id}_`))
+        return { id, hours: Number(age?.split('_')[1] ?? 0), folder: `corbeille/${id}` }
       })
   }
 

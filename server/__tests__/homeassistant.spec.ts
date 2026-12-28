@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -199,16 +199,24 @@ describe("page de l'add-on", () => {
       await add(url, name)
       const id = (await guests.list())[0]!.folder.split('/')[1]!
       await guests.discard(id)
-      await rename(join(trash, `${id}_0`), join(trash, `${id}_${hours}`))
+      if (hours) await writeFile(join(trash, `${id}_${hours}`), '')
+      return id
     }
-    await discarded('Récent', 0)
+    const recent = await discarded('Récent', 0)
     await discarded('Ancien', TRASH_DAYS * 24 - 2)
     const names = async () => (await guests.trash()).map(({ name }) => name)
     await guests.ageTrash()
     expect(await names()).toEqual(['Ancien', 'Récent'])
     await guests.ageTrash()
     expect(await names()).toEqual(['Récent'])
-    expect(await readdir(trash)).toEqual([expect.stringMatching(/_2$/)])
+    expect(await readdir(trash)).toEqual([recent, `${recent}_2`])
+
+    // Restauré puis supprimé de nouveau : le délai repart de zéro.
+    await guests.restore(recent)
+    expect(await readdir(trash)).toEqual([])
+    await guests.discard(recent)
+    await guests.ageTrash()
+    expect(await readdir(trash)).toEqual([recent, `${recent}_1`])
   })
 
   it('efface tout de suite un coffre de la corbeille, après confirmation', async () => {
