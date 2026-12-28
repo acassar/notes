@@ -1,5 +1,9 @@
 # Versions
 
+## 1.3.1
+
+- Une coupure pendant la suppression de ton coffre ne peut plus faire perdre ses anciennes versions.
+
 ## 1.3.0
 
 - Supprimer ton propre coffre et repartir d'un coffre vide avec un nouveau lien, par exemple si le lien
