@@ -44,6 +44,19 @@ connexion affiché par l'add-on. Fais de même sur les autres appareils, avec le
 2. Donne-lui accès au serveur : dans Tailscale, menu de la machine « notes », « Share ». Elle n'aura
    accès qu'à cette machine, pas au reste de ton réseau.
 
+## Supprimer un coffre
+
+Sur la page de l'add-on, sous le nom du coffre : « Gérer », puis « Supprimer le coffre… », et confirme.
+
+- Son lien cesse aussitôt de marcher. Les notes déjà présentes sur les appareils de la personne y
+  restent, mais ne se synchronisent plus.
+- Le coffre attend 30 jours dans la « Corbeille », en bas de la page. « Restaurer » lui rend ses notes,
+  ses anciennes versions et son lien. Passé ce délai, il est effacé pour de bon.
+- En attendant, il occupe toujours sa place sur le disque et dans les sauvegardes de Home Assistant. Les
+  sauvegardes déjà faites le gardent, même après les 30 jours.
+
+Ton propre coffre, celui du premier lien de la page, ne se supprime pas ainsi.
+
 ## Retrouver ou effacer d'anciennes versions
 
 - **Retrouver.** Les versions passées de ton coffre sont dans les sauvegardes de Home Assistant.

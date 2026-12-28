@@ -2,13 +2,27 @@
  * Les coffres que la personne qui héberge ouvre à d'autres : un dossier par coffre, dans
  * `coffres/<empreinte de son jeton>`. L'existence du dossier vaut autorisation ; le supprimer la
  * retire. Le jeton lui-même n'est jamais écrit.
+ *
+ * Un coffre supprimé attend dans `corbeille/<date en ms>_<empreinte>` : le déplacer suffit à fermer son
+ * lien, et le remettre à sa place le rouvre.
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { VaultStorage } from './storage.ts'
 
+/** Le temps de changer d'avis avant qu'un coffre supprimé soit effacé. */
+export const TRASH_DAYS = 30
+const DAY = 24 * 60 * 60_000
+
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
+const entriesOf = (folder: string) =>
+  readdir(folder).catch((error) => {
+    if (isMissing(error)) return []
+    throw error
+  })
+/** Les coffres créés depuis l'app par une version précédente n'ont pas de nom. */
+const UNNAMED = '(sans nom)'
 const idOf = (token: string) => createHash('sha256').update(token).digest('hex')
 
 export interface GuestVault {
@@ -18,15 +32,24 @@ export interface GuestVault {
   saved: { bytes: number; at: Date } | null
 }
 
+export interface TrashedVault extends GuestVault {
+  /** Quand il sera effacé pour de bon. */
+  erasedOn: Date
+}
+
 export class GuestVaults {
+  private readonly root: string
   private readonly folder: string
+  private readonly trashFolder: string
   private readonly maxHistoryBytes?: number
   /** Un seul rangement par coffre : c'est lui qui fait passer les écritures une par une. */
   private readonly opened = new Map<string, Promise<VaultStorage>>()
 
   constructor(folder: string, maxHistoryBytes?: number) {
     this.maxHistoryBytes = maxHistoryBytes
+    this.root = folder
     this.folder = join(folder, 'coffres')
+    this.trashFolder = join(folder, 'corbeille')
   }
 
   /** Relu à chaque demande : un coffre ajouté ou retiré l'est tout de suite, sans redémarrer. */
@@ -82,26 +105,69 @@ export class GuestVaults {
     return token
   }
 
+  /** Met à la corbeille un coffre de `list`. D'un seul geste : une coupure ne le laisse pas à moitié. */
+  async discard(folder: string) {
+    await mkdir(this.trashFolder, { recursive: true })
+    const id = basename(folder)
+    await rename(join(this.folder, id), join(this.trashFolder, `${Date.now()}_${id}`))
+  }
+
+  /** Remet en place un coffre de `trash`, avec le même lien. Rend son nom, changé s'il a été repris. */
+  async restore({ folder, name }: Pick<GuestVault, 'folder' | 'name'>) {
+    const path = join(this.trashFolder, basename(folder))
+    const taken = new Set((await this.list()).map((vault) => vault.name.toLowerCase()))
+    let free = name
+    if (name !== UNNAMED)
+      for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${name} (${n})`
+    if (free !== name) await writeFile(join(path, 'nom'), `${free}\n`, { flush: true })
+    await rename(path, join(this.folder, basename(folder).split('_')[1]!))
+    return free
+  }
+
+  /** Les coffres supprimés qu'on peut encore restaurer, le prochain effacé en premier. */
+  async trash(): Promise<TrashedVault[]> {
+    const vaults = (await this.trashed())
+      .filter(({ erasedOn }) => erasedOn.getTime() > Date.now())
+      .map(async ({ entry, erasedOn }) => ({
+        ...(await this.describe(`corbeille/${entry}`)),
+        erasedOn,
+      }))
+    return (await Promise.all(vaults)).toSorted((a, b) => +a.erasedOn - +b.erasedOn)
+  }
+
+  /** Efface pour de bon ce qui a passé son délai dans la corbeille. */
+  async emptyTrash() {
+    for (const { entry, erasedOn } of await this.trashed())
+      if (erasedOn.getTime() <= Date.now())
+        await rm(join(this.trashFolder, entry), { recursive: true, force: true })
+  }
+
+  private async trashed() {
+    return (await entriesOf(this.trashFolder))
+      .filter((entry) => /^\d+_[0-9a-f]{64}$/.test(entry))
+      .map((entry) => ({
+        entry,
+        erasedOn: new Date(Number(entry.split('_')[0]) + TRASH_DAYS * DAY),
+      }))
+  }
+
   async list(): Promise<GuestVault[]> {
-    const ids = await readdir(this.folder).catch((error) => {
-      if (isMissing(error)) return []
-      throw error
-    })
-    const vaults = ids
+    const vaults = (await entriesOf(this.folder))
       .filter((id) => /^[0-9a-f]{64}$/.test(id))
-      .map(async (id) => {
-        const path = join(this.folder, id)
-        const [name, file] = await Promise.all([
-          // Les coffres créés depuis l'app par une version précédente n'ont pas de nom.
-          readFile(join(path, 'nom'), 'utf8').catch(() => ''),
-          stat(join(path, 'notes.coffre')).catch(() => null),
-        ])
-        return {
-          name: name.trim() || '(sans nom)',
-          folder: `coffres/${id}`,
-          saved: file && { bytes: file.size, at: file.mtime },
-        }
-      })
+      .map((id) => this.describe(`coffres/${id}`))
     return (await Promise.all(vaults)).toSorted((a, b) => a.name.localeCompare(b.name, 'fr'))
+  }
+
+  private async describe(folder: string): Promise<GuestVault> {
+    const path = join(this.root, folder)
+    const [name, file] = await Promise.all([
+      readFile(join(path, 'nom'), 'utf8').catch(() => ''),
+      stat(join(path, 'notes.coffre')).catch(() => null),
+    ])
+    return {
+      name: name.trim() || UNNAMED,
+      folder,
+      saved: file && { bytes: file.size, at: file.mtime },
+    }
   }
 }

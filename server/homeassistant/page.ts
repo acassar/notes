@@ -1,6 +1,6 @@
 /** La page de l'add-on dans Home Assistant : relier à Tailscale, puis donner les liens de connexion. */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import type { GuestVault } from '../guests.ts'
+import { TRASH_DAYS, type GuestVault, type TrashedVault } from '../guests.ts'
 import { connectionLink } from '../link.ts'
 import type { Connection } from './tailscale.ts'
 import { MAIN_VAULT, type Vaults } from './vaults.ts'
@@ -12,8 +12,14 @@ export interface PageOptions {
   allowedFrom: string
 }
 
-/** Ce que la demande a donné. `token` : un lien à transmettre, qui ne se revoit pas. */
-type Outcome = { done: string; token?: string } | { problem: string }
+/**
+ * Ce que la demande a donné. `token` : un lien à transmettre, qui ne se revoit pas. `confirm` : le
+ * coffre à supprimer, une fois confirmé.
+ */
+type Outcome =
+  | { done: string; token?: string }
+  | { problem: string }
+  | { confirm: Pick<GuestVault, 'name' | 'folder'> }
 
 const LONGEST_NAME = 60
 const SEND_NOW = 'Transmets ce lien maintenant : il ne sera plus affiché.'
@@ -43,7 +49,20 @@ const act = (vault: string, action: string, label: string) => `<form method="pos
   <button name="action" value="${action}">${label}</button>
 </form>`
 
-/** Repliées : ces actions ne se rattrapent pas. */
+const REMOVAL = `<p>Supprimer ce coffre : il reste ${TRASH_DAYS} jours dans la corbeille, puis il est effacé.</p>`
+
+/** Une étape de plus dans la page : selon l'app qui l'affiche, une fenêtre du navigateur peut manquer. */
+const confirmation = ({
+  name,
+  folder,
+}: Pick<GuestVault, 'name' | 'folder'>) => `<div class="notice" role="alert">
+<p><strong>Supprimer le coffre « ${escape(name)} » ?</strong></p>
+<p>Son lien cessera aussitôt de marcher. Les notes déjà présentes sur les appareils y restent, mais ne se
+synchroniseront plus. Tu pourras le restaurer pendant ${TRASH_DAYS} jours.</p>
+<div class="choice">${act(folder, 'confirmer', 'Supprimer')}<a href="">Annuler</a></div>
+</div>`
+
+/** Repliées : on ne les fait pas par erreur. */
 const manage = (vault: string) => `<details><summary>Gérer</summary>
 <p>Effacer les anciennes versions gardées par le serveur : à faire après avoir chiffré des notes qui ne
 l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Attends que la synchro soit à jour sur
@@ -52,13 +71,35 @@ ${act(vault, 'effacer', 'Effacer les anciennes versions')}
 <p>Changer le lien, s'il est perdu ou connu de quelqu'un : l'ancien ne marchera plus, et chaque appareil
 devra être rebranché avec le nouveau.</p>
 ${act(vault, 'renouveler', 'Changer le lien')}
+${vault === MAIN_VAULT ? '' : REMOVAL + act(vault, 'supprimer', 'Supprimer le coffre…')}
 </details>`
 
-function describe({ name, folder, saved }: GuestVault) {
-  const state = saved
+const stateOf = ({ saved }: GuestVault) =>
+  saved
     ? `${(saved.bytes / 1024 / 1024).toFixed(1)} Mo, modifié le ${saved.at.toLocaleDateString('fr')}`
     : 'encore vide'
-  return `<li><strong>${escape(name)}</strong> : ${state}${manage(folder)}</li>`
+
+const describe = (vault: GuestVault) =>
+  `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}${manage(vault.folder)}</li>`
+
+const describeTrashed = (
+  vault: TrashedVault,
+) => `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}.
+Effacé pour de bon le ${vault.erasedOn.toLocaleDateString('fr')}.
+${act(vault.folder, 'restaurer', 'Restaurer')}</li>`
+
+const trashSection = (trash: TrashedVault[]) =>
+  trash.length
+    ? `<h2>Corbeille</h2>
+<p>Un coffre restauré retrouve ses notes, ses anciennes versions et son lien.</p>
+<ul>${trash.map(describeTrashed).join('')}</ul>`
+    : ''
+
+function show(outcome: Outcome, host: string) {
+  if ('confirm' in outcome) return confirmation(outcome.confirm)
+  if ('problem' in outcome) return `<p class="notice" role="alert">${escape(outcome.problem)}</p>`
+  return `<div class="done" role="status"><p>${escape(outcome.done)}</p>
+${outcome.token ? copyable(connectionLink(outcome.token, host)) : ''}</div>`
 }
 
 function setup(connection: Exclude<Connection, { step: 'ready' }>) {
@@ -93,15 +134,10 @@ function ready(
   { host, expires }: Extract<Connection, { step: 'ready' }>,
   token: string,
   vaults: GuestVault[],
+  trash: TrashedVault[],
   outcome?: Outcome,
 ) {
-  const result =
-    outcome &&
-    ('problem' in outcome
-      ? `<p class="notice" role="alert">${escape(outcome.problem)}</p>`
-      : `<div class="done" role="status"><p>${escape(outcome.done)}</p>
-${outcome.token ? copyable(connectionLink(outcome.token, host)) : ''}</div>`)
-  return `${result ?? ''}
+  return `${outcome ? show(outcome, host) : ''}
 ${expiryNotice(expires)}
 <h2>Ton lien de connexion</h2>
 <p>Dans l'app, choisis « Sur un serveur » et colle ce lien. Il donne accès à ton coffre : garde-le pour
@@ -115,7 +151,8 @@ ${vaults.length ? `<ul>${vaults.map(describe).join('')}</ul>` : ''}
 <form method="post">
   <label>Nom <input name="nom" required maxlength="${LONGEST_NAME}" autocomplete="off"></label>
   <button name="action" value="ajouter">Ouvrir un coffre</button>
-</form>`
+</form>
+${trashSection(trash)}`
 }
 
 /** Sans l'adresse, on ne pourrait pas montrer un lien, qui ne se revoit pas : on ne fait donc rien. */
@@ -141,7 +178,8 @@ input { font: inherit; padding: 8px; border: 1px solid var(--line); border-radiu
 .notice, .done { border: 1px solid var(--line); border-left: 4px solid #e0a03a; border-radius: 8px; padding: 12px; }
 .done { border-left-color: var(--accent); } .done p { margin: 0; }
 summary { cursor: pointer; } form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-.done .copy { margin-bottom: 0; }
+.done .copy { margin-bottom: 0; } .choice { display: flex; gap: 16px; align-items: center; }
+div.notice p { margin: 0 0 12px; } li { margin-bottom: 12px; }
 </style>
 </head>
 <body>
@@ -180,9 +218,17 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
     )
   }
 
+  async function restore(form: URLSearchParams): Promise<Outcome> {
+    const vault = (await vaults.trash()).find(({ folder }) => folder === form.get('coffre'))
+    if (!vault) return { problem: "Ce coffre n'est plus dans la corbeille." }
+    const name = await vaults.restore(vault)
+    return { done: `Coffre « ${name} » restauré. Son lien marche de nouveau.` }
+  }
+
   async function apply(form: URLSearchParams): Promise<Outcome> {
     const action = form.get('action')
     if (action === 'ajouter') return add(form)
+    if (action === 'restaurer') return restore(form)
     const vault = await vaults.find(form.get('coffre') ?? 'aucun')
     // Son dossier change avec son lien : une page restée ouverte peut désigner l'ancien.
     if (!vault) return { problem: "Ce coffre n'existe plus sous ce lien. Recommence." }
@@ -195,6 +241,15 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
       return vault.folder === MAIN_VAULT
         ? { done: 'Ton lien a changé. Le nouveau marche dans quelques secondes.' }
         : { done: `Le lien de ${vault.name} a changé. ${SEND_NOW}`, token }
+    }
+    if (vault.folder !== MAIN_VAULT) {
+      if (action === 'supprimer') return { confirm: vault }
+      if (action === 'confirmer') {
+        await vaults.discard(vault.folder)
+        return {
+          done: `Coffre « ${vault.name} » supprimé. Il reste ${TRASH_DAYS} jours dans la corbeille, en bas de la page.`,
+        }
+      }
     }
     return { problem: 'Action inconnue.' }
   }
@@ -216,7 +271,7 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
     const outcome = asked && !refused ? await applyInTurn(await formFrom(request)) : undefined
     const content =
       current.step === 'ready'
-        ? ready(current, vaults.token, await vaults.others(), outcome)
+        ? ready(current, vaults.token, await vaults.others(), await vaults.trash(), outcome)
         : `${refused ? NOT_NOW : ''}${setup(current)}`
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

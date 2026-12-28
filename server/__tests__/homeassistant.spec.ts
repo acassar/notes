@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { GuestVaults } from '../guests.ts'
+import { GuestVaults, TRASH_DAYS } from '../guests.ts'
 import { createPage } from '../homeassistant/page.ts'
 import { Processes } from '../homeassistant/processes.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
@@ -146,6 +146,70 @@ describe("page de l'add-on", () => {
     expect(await readdir(join(folder, 'historique'))).toEqual(['1.coffre'])
     await post(url, { action: 'effacer', coffre: '' })
     expect(await readdir(join(folder, 'historique'))).toEqual([])
+  })
+
+  it('supprime un coffre après confirmation, puis le restaure avec le même lien', async () => {
+    const url = await open()
+    const token = shownToken(await add(url, 'Camille'))
+    await (await guests.find(token))!.write(Buffer.from('contenu'), null)
+    const vault = (await guests.list())[0]!.folder
+
+    expect(await post(url, { action: 'supprimer', coffre: vault })).toContain('« Camille » ?')
+    expect(await guests.find(token)).not.toBeNull()
+
+    expect(await post(url, { action: 'confirmer', coffre: vault })).toContain('Corbeille')
+    expect(await guests.find(token)).toBeNull()
+    expect(await guests.list()).toEqual([])
+    // Double clic, ou page restée ouverte.
+    expect(await post(url, { action: 'confirmer', coffre: vault })).toContain('Recommence')
+
+    const [trashed] = await guests.trash()
+    expect(await post(url, { action: 'restaurer', coffre: trashed!.folder })).toContain('restauré')
+    const restored = (await guests.find(token))!
+    expect((await restored.read())!.toString()).toBe('contenu')
+    expect(await readdir(join(folder, vault, 'historique'))).toHaveLength(1)
+    expect(await guests.trash()).toEqual([])
+    expect(await post(url, { action: 'restaurer', coffre: trashed!.folder })).toContain(
+      'plus dans la corbeille',
+    )
+  })
+
+  it('ne supprime ni le coffre principal, ni rien hors des coffres connus', async () => {
+    const url = await open()
+    await writeFile(join(folder, 'notes.coffre'), 'principal')
+    for (const coffre of ['', '..', 'coffres/..']) await post(url, { action: 'confirmer', coffre })
+    await post(url, { action: 'confirmer' })
+    expect(await readdir(folder)).toEqual(['notes.coffre'])
+  })
+
+  it('restaure sous un autre nom si le sien a été repris', async () => {
+    const url = await open()
+    await add(url, 'Camille')
+    await post(url, { action: 'confirmer', coffre: (await guests.list())[0]!.folder })
+    await add(url, 'camille')
+    const [trashed] = await guests.trash()
+    await post(url, { action: 'restaurer', coffre: trashed!.folder })
+    expect((await guests.list()).map(({ name }) => name)).toEqual(['camille', 'Camille (2)'])
+  })
+
+  it('efface pour de bon ce qui a passé son délai, et rien avant', async () => {
+    const url = await open()
+    const age = async (name: string, days: number) => {
+      await add(url, name)
+      const [vault] = await guests.list()
+      await guests.discard(vault!.folder)
+      const id = vault!.folder.split('/')[1]!
+      const trash = join(folder, 'corbeille')
+      const entry = (await readdir(trash)).find((other) => other.endsWith(id))!
+      await rename(join(trash, entry), join(trash, `${Date.now() - days * 86_400_000}_${id}`))
+    }
+    await age('Récent', TRASH_DAYS - 1)
+    await age('Ancien', TRASH_DAYS + 1)
+    // Déjà hors de portée, même si l'effacement n'est pas encore passé.
+    expect((await guests.trash()).map(({ name }) => name)).toEqual(['Récent'])
+    await guests.emptyTrash()
+    expect(await readdir(join(folder, 'corbeille'))).toHaveLength(1)
+    expect((await guests.trash()).map(({ name }) => name)).toEqual(['Récent'])
   })
 
   it("n'ouvre pas de coffre tant que l'adresse n'est pas connue", async () => {

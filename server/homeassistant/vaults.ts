@@ -25,6 +25,22 @@ export class Vaults {
     return this.guests.list()
   }
 
+  trash() {
+    return this.guests.trash()
+  }
+
+  discard(folder: string) {
+    return this.guests.discard(folder)
+  }
+
+  restore(vault: Pick<GuestVault, 'folder' | 'name'>) {
+    return this.guests.restore(vault)
+  }
+
+  emptyTrash() {
+    return this.guests.emptyTrash()
+  }
+
   add(name: string) {
     return this.guests.add(name)
   }
