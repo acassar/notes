@@ -131,7 +131,11 @@ async function joinOtherVault() {
 async function connectWith(connect: (expose: boolean) => Promise<boolean>) {
   if (await connect(false)) showToast('Synchro branchée.')
   else if (sync.foundOtherVault && (await joinOtherVault()))
-    showToast(sync.status === 'ok' ? 'Notes réunies.' : 'Synchro branchée.')
+    showToast(
+      sync.status === 'ok'
+        ? 'Notes réunies.'
+        : "Cet appareil utilise maintenant ce coffre, mais la synchro n'a pas encore abouti.",
+    )
   else if (sync.refusedToExpose && (await confirmExposure()) && (await connect(true)))
     showToast('Synchro branchée.')
   else return false

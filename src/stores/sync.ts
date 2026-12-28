@@ -119,6 +119,7 @@ export const useSyncStore = defineStore('sync', () => {
   /** L'endroit de cet autre coffre, le temps de demander s'il faut le rejoindre. */
   let otherPlace: Place | null = null
   let lastError: unknown
+  let converting: Promise<void> | null = null
   let running: Promise<void> | null = null
   let queued: Promise<void> | null = null
   let next: SyncOptions = {}
@@ -224,13 +225,17 @@ export const useSyncStore = defineStore('sync', () => {
     lastSync.value = null
   }
 
-  const currentTarget: TargetFor = async (key) =>
-    handle
-      ? { kind: 'file', handle }
-      : {
-          kind: 'server',
-          sealed: await seal(key, utf8(JSON.stringify(server)), 'serveur'),
-        }
+  const targetAt =
+    (chosen: Place): TargetFor =>
+    async (key) =>
+      chosen.kind === 'file'
+        ? chosen
+        : {
+            kind: 'server',
+            sealed: await seal(key, utf8(JSON.stringify(chosen.server)), 'serveur'),
+          }
+  const currentTarget: TargetFor = (key) =>
+    targetAt(handle ? { kind: 'file', handle } : { kind: 'server', server: server! })(key)
 
   async function forgetTarget() {
     await deleteMeta('target')
@@ -307,10 +312,12 @@ export const useSyncStore = defineStore('sync', () => {
     detach()
     const joined = (provider = pointTo(chosen))
     try {
-      await vault.moveInto(content, key, currentTarget)
+      await (converting = vault.moveInto(content, key, targetAt(chosen)))
     } catch (error) {
       if (provider === joined) detach()
       throw error
+    } finally {
+      converting = null
     }
     // Verrouillé entre-temps : la synchro partira au déverrouillage.
     if (provider !== joined || closing) return false
@@ -356,6 +363,8 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function disconnect() {
+    // Une réunion en cours enregistre l'endroit en finissant : il faut l'oublier après.
+    await converting?.catch(() => {})
     // Sans attendre la synchro en cours : son résultat est ignoré, et le disque peut ne pas répondre.
     detach()
     await forgetTarget()
