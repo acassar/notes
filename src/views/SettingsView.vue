@@ -114,7 +114,7 @@ async function joinOtherVault() {
   if (!isPlain(found)) {
     const change = vault.encrypted
       ? "Cet appareil s'ouvrira avec la phrase secrète et la clé de secours de ce coffre. Garde les anciennes pour tes anciennes sauvegardes."
-      : "Les notes d'ici seront chiffrées. Sans la phrase secrète de ce coffre ni sa clé de secours, elles seront perdues."
+      : "Les notes d'ici seront chiffrées. Sans la phrase secrète de ce coffre ni sa clé de secours, elles seront perdues. Les copies lisibles faites avant le restent : pense à les supprimer."
     key = await askKey(found, { ...ask, warnings: [...risks, change] })
   } else if (vault.encrypted) {
     problem.value =
@@ -125,8 +125,7 @@ async function joinOtherVault() {
     if (await confirmAction({ ...ask, warnings: [...risks, readable] })) key = NO_ENCRYPTION
   }
   if (!key) return false
-  const { header } = await decodeVault(key, bytes)
-  return sync.joinOtherVault(header, key)
+  return sync.joinOtherVault(await decodeVault(key, bytes), key)
 }
 
 /** `connect` reçoit l'accord de rendre lisible une copie chiffrée, une fois donné. */

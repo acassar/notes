@@ -17,7 +17,7 @@ import {
   type VaultKey,
 } from '@/crypto/vault'
 import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
-import { mergeItems } from '@/model/merge'
+import { compareVersions, joinVersions, mergeItems } from '@/model/merge'
 import { pictureIds } from '@/model/text'
 import {
   database,
@@ -53,6 +53,10 @@ export type TargetFor = (key: VaultKey) => Promise<StoredTarget>
 type NotePatch = Partial<
   Pick<Note, 'title' | 'doc' | 'notebookId' | 'tags' | 'pinned' | 'favorite' | 'trashedAt'>
 >
+
+/** Vrai si l'un a pris la suite de l'autre en changeant de chiffrement. */
+const related = (a: VaultHeader, b: VaultHeader) =>
+  !!a.replaces?.includes(b.vaultId) || !!b.replaces?.includes(a.vaultId)
 
 export const useVaultStore = defineStore('vault', () => {
   const status = ref<Status>('loading')
@@ -495,14 +499,23 @@ export const useVaultStore = defineStore('vault', () => {
       : [...previousVaults, { vaultId: previous.vaultId, key: previousKey }].filter(
           (old) => nextKey === NO_ENCRYPTION || old.key === NO_ENCRYPTION,
         )
+    // Une suppression décidée dans un coffre ne vaut pas pour un autre, qui peut avoir importé la
+    // même note. Entre deux formes du même coffre, elle vaut toujours.
+    const dropped = new Set<Item>(
+      joining && !related(created, previous)
+        ? [...items.values()].filter((item) => item.type === 'deleted')
+        : [],
+    )
     const target = await targetFor?.(nextKey)
     const db = await database()
     const rows = await Promise.all(
-      [...items.values()].map(async (item) => ({
-        id: item.id,
-        sealed: await sealJson(nextKey, item, item.id),
-        ...unsentMark(item.id),
-      })),
+      [...items.values()]
+        .filter((item) => !dropped.has(item))
+        .map(async (item) => ({
+          id: item.id,
+          sealed: await sealJson(nextKey, item, item.id),
+          ...unsentMark(item.id),
+        })),
     )
     const past = await Promise.all(
       (await db.getAll('history')).map(async (row) => {
@@ -526,9 +539,14 @@ export const useVaultStore = defineStore('vault', () => {
       tx.objectStore('meta').put(nextPrevious, 'previous'),
       target && tx.objectStore('meta').put(target, 'target'),
       ...rows.map((row) => tx.objectStore('items').put(row)),
+      ...[...dropped].map(({ id }) => tx.objectStore('items').delete(id)),
       ...past.map((row) => tx.objectStore('history').put(row)),
       tx.done,
     ])
+    for (const item of dropped) {
+      items.delete(item.id)
+      unsent.delete(item.id)
+    }
     key = nextKey
     header.value = nextHeader
     previousVaults = nextPrevious
@@ -550,10 +568,24 @@ export const useVaultStore = defineStore('vault', () => {
    * Fait passer les notes d'ici dans un coffre qui existe déjà ailleurs, avec sa clé et sa phrase
    * secrète. La synchro qui suit réunit ensuite les deux contenus.
    */
-  function moveInto(joined: VaultHeader, joinedKey: VaultKey, targetFor: TargetFor) {
+  function moveInto(joined: VaultContent, joinedKey: VaultKey, targetFor: TargetFor) {
     // Enlever le chiffrement est un choix à part, jamais la conséquence d'un branchement.
     if (joinedKey === NO_ENCRYPTION && encrypted.value) throw new Error('Notes à garder chiffrées')
-    return replaceWith(joined, joinedKey, targetFor, true)
+    flushEditors()
+    if (!related(joined.header, header.value!)) keepDespite(joined.items)
+    return replaceWith(joined.header, joinedKey, targetFor, true)
+  }
+
+  /** Ce qui existe ici l'emporte sur sa suppression dans un coffre sans rapport avec celui-ci. */
+  function keepDespite(theirs: Item[]) {
+    const kept = theirs.flatMap((gone) => {
+      const ours = items.get(gone.id)
+      if (gone.type !== 'deleted' || !ours || ours.type === 'deleted') return []
+      if (compareVersions(ours.versions, gone.versions) === 'newer') return []
+      const { versions } = bump({ ...ours, versions: joinVersions(ours.versions, gone.versions) })
+      return [{ ...ours, versions }]
+    })
+    if (kept.length) commit(...kept)
   }
 
   async function join(openedKey: VaultKey, joined: VaultContent) {

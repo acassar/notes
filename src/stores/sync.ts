@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { showToast } from '@/composables/useToast'
 import { fromUtf8, utf8, type Bytes } from '@/crypto/bytes'
-import { DamagedDataError, open, seal, type VaultHeader, type VaultKey } from '@/crypto/vault'
+import { DamagedDataError, open, seal, type VaultKey } from '@/crypto/vault'
 import { deleteMeta, getMeta, setMeta, type StoredTarget } from '@/storage/db'
 import {
   OtherVaultError,
@@ -21,7 +21,7 @@ import {
   type SyncProvider,
 } from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
-import { NewerFormatError, NotAVaultError } from '@/sync/vaultFile'
+import { NewerFormatError, NotAVaultError, type VaultContent } from '@/sync/vaultFile'
 import { plural } from '@/utils/format'
 import { useVaultStore, type TargetFor } from './vault'
 
@@ -291,14 +291,14 @@ export const useSyncStore = defineStore('sync', () => {
    * Fait passer les notes d'ici dans l'autre coffre trouvé, puis synchronise. L'endroit est retenu
    * avec la nouvelle clé : si la synchro n'aboutit pas tout de suite, elle reprendra toute seule.
    */
-  async function joinOtherVault(header: VaultHeader, key: VaultKey) {
+  async function joinOtherVault(content: VaultContent, key: VaultKey) {
     // Verrouillé pendant la question : la réponse ne vaut plus.
     if (!otherPlace) return false
     const chosen = otherPlace
     detach()
     const joined = (provider = pointTo(chosen))
     try {
-      await vault.moveInto(header, key, currentTarget)
+      await vault.moveInto(content, key, currentTarget)
     } catch (error) {
       if (provider === joined) detach()
       throw error

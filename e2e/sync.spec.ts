@@ -516,6 +516,57 @@ test('réunir : des notes chiffrées ne rejoignent pas un coffre lisible, l’in
   await server.stop()
 })
 
+test('réunir : une note supprimée pour de bon dans un coffre reste si l’autre l’avait', async ({
+  page,
+  browser,
+}) => {
+  const server = await startServer(TOKEN)
+  const link = `${server.url}#${TOKEN}`
+  const destroy = async (target: Page, title: string) => {
+    await target.getByRole('link', { name: 'Retour aux notes' }).click()
+    await noteLink(target, title).click()
+    await target.getByRole('button', { name: "Plus d'actions" }).click()
+    await target.getByRole('button', { name: 'Mettre à la corbeille' }).click()
+    await target.getByRole('link', { name: 'Corbeille' }).click()
+    await target.getByRole('button', { name: 'Vider la corbeille' }).click()
+    await target.getByRole('dialog').getByRole('button', { name: 'Vider' }).click()
+    await expect(target.getByText('La corbeille est vide.')).toBeVisible()
+    await settings(target)
+  }
+  await createVault(page, OTHER_PASSPHRASE)
+  await writeNote(page, 'Supprimée ici', 'une')
+  await writeNote(page, 'Supprimée là-bas', 'deux')
+  await settings(page)
+  const downloaded = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Enregistrer le coffre' }).click()
+  const path = await (await downloaded).path()
+
+  const other = await (await browser.newContext()).newPage()
+  await createVault(other)
+  await settings(other)
+  await other.locator('[data-test=coffre]').setInputFiles(path)
+  await other.getByLabel('Phrase secrète de ce coffre').fill(OTHER_PASSPHRASE)
+  await other.getByRole('button', { name: 'Importer', exact: true }).click()
+  await expect(other.getByText('Notes ajoutées ou mises à jour : 2.')).toBeVisible()
+  await destroy(other, 'Supprimée là-bas')
+  await connectTo(other, link)
+  await expect(other.getByText('Tout est à jour')).toBeVisible()
+
+  await destroy(page, 'Supprimée ici')
+  await connectTo(page, link)
+  await page.getByLabel('Phrase secrète de ce coffre').fill(PASSPHRASE)
+  await page.getByRole('dialog').getByRole('button', { name: 'Réunir' }).click()
+  await expect(page.getByText('Notes réunies.')).toBeVisible()
+  await page.goto('/')
+  await unlock(page)
+  await other.getByRole('link', { name: 'Retour aux notes' }).click()
+  await syncNow(other)
+  for (const device of [page, other])
+    for (const title of ['Supprimée ici', 'Supprimée là-bas'])
+      await expect(noteLink(device, title)).toBeVisible()
+  await server.stop()
+})
+
 test('réunir dans un fichier qui contient déjà un autre coffre', async ({ page, browser }) => {
   await fakeFilePicker(page)
   await createVault(page)
