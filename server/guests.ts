@@ -133,7 +133,7 @@ export class GuestVaults {
 
   /**
    * Met le coffre principal à la corbeille ; `fingerprint` est celle de son lien. Le serveur doit être
-   * arrêté. À relancer après une coupure : ce qui reste à déplacer l'est alors.
+   * arrêté. Les notes partent en dernier : tant qu'elles sont là, rien n'est supprimé.
    */
   discardMain(fingerprint: string, masked: boolean) {
     return this.inTurn(async () => {
@@ -153,6 +153,22 @@ export class GuestVaults {
       await syncFolder(this.trashFolder)
       await syncFolder(this.root)
     })
+  }
+
+  /** Vrai si les notes du coffre principal sont parties, mais que son lien n'a pas été remplacé. */
+  async mainDiscardInterrupted(fingerprint: string) {
+    const exists = (path: string) =>
+      stat(path).then(
+        () => true,
+        (error) => {
+          if (isMissing(error)) return false
+          throw error
+        },
+      )
+    return (
+      (await exists(join(this.trashFolder, fingerprint, 'notes.coffre'))) &&
+      !(await exists(join(this.root, 'notes.coffre')))
+    )
   }
 
   /** Remet un coffre en place, avec le même lien. Rend son nom, changé s'il a été repris. */

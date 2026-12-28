@@ -42,8 +42,15 @@ const copyable = (link: string) => `<div class="copy">
   <button type="button" onclick="copyLink(this)">Copier</button>
 </div>`
 
-const act = (vault: string, action: string, label: string) => `<form method="post">
+/** `fingerprint` : celle du lien principal affiché, si l'action ne vaut que pour ce coffre-là. */
+const act = (
+  vault: string,
+  action: string,
+  label: string,
+  fingerprint = '',
+) => `<form method="post">
   <input type="hidden" name="coffre" value="${escape(vault)}">
+  ${fingerprint && `<input type="hidden" name="empreinte" value="${escape(fingerprint)}">`}
   <button name="action" value="${action}">${label}</button>
 </form>`
 
@@ -65,14 +72,14 @@ synchroniseront plus. Tu pourras le restaurer pendant ${TRASH_DAYS} jours.`,
     act(folder, 'confirmer', 'Supprimer'),
   )
 
-const confirmMainRemoval = confirmation(
-  'Supprimer ton coffre et repartir d’un coffre vide ?',
-  `Son lien cessera aussitôt de marcher, et un nouveau le remplacera. Les notes déjà présentes sur tes
+const confirmMainRemoval = ({ token, fingerprint }: Access) =>
+  confirmation(
+    'Supprimer ton coffre et repartir d’un coffre vide ?',
+    `Son lien cessera aussitôt de marcher, et un nouveau le remplacera. Les notes déjà présentes sur tes
 appareils y restent : une fois rebranchés avec le nouveau lien, ils les renverront. Si aucun appareil ne les a,
-elles ne seront plus que dans la corbeille, pendant ${TRASH_DAYS} jours. L'ancien coffre ne se rouvre qu'avec
-l'ancien lien.`,
-  act(MAIN_VAULT, 'confirmer', 'Supprimer'),
-)
+elles ne seront plus que dans la corbeille, pendant ${TRASH_DAYS} jours. ${token ? '' : "L'ancien coffre ne se rouvre qu'avec l'ancien lien."}`,
+    act(MAIN_VAULT, 'confirmer', 'Supprimer', fingerprint),
+  )
 
 const confirmErasure = ({ name, id }: TrashedVault) =>
   confirmation(
@@ -95,7 +102,7 @@ les réglages de l'app.</p>
 /** Repliées : on ne les fait pas par erreur. */
 const manage = (
   { folder: vault, masked }: Pick<GuestVault, 'folder' | 'masked'>,
-  removal = REMOVAL,
+  removal = REMOVAL + act(vault, 'supprimer', 'Supprimer le coffre…'),
 ) => `<details><summary>Gérer</summary>
 <p>Effacer les anciennes versions gardées par le serveur : à faire après avoir chiffré des notes qui ne
 l'étaient pas, ou changé une phrase secrète connue de quelqu'un. Attends que la synchro soit à jour sur
@@ -104,11 +111,14 @@ ${act(vault, 'effacer', 'Effacer les anciennes versions')}
 <p>Changer le lien, s'il est perdu ou connu de quelqu'un : l'ancien ne marchera plus, et chaque appareil
 devra être rebranché avec le nouveau.</p>
 ${masked ? renewMasked(vault) : act(vault, 'renouveler', 'Changer le lien')}
-${removal && removal + act(vault, 'supprimer', 'Supprimer le coffre…')}
+${removal}
 </details>`
 
-const MAIN_REMOVAL = `<p>Supprimer ce coffre et repartir d'un coffre vide, avec un nouveau lien : c'est la
-solution si le lien masqué est perdu. L'ancien reste ${TRASH_DAYS} jours dans la corbeille.</p>`
+const mainRemoval = (
+  fingerprint: string,
+) => `<p>Supprimer ce coffre et repartir d'un coffre vide, avec un nouveau lien : c'est la
+solution si le lien masqué est perdu. L'ancien reste ${TRASH_DAYS} jours dans la corbeille.</p>
+${act(MAIN_VAULT, 'supprimer', 'Supprimer le coffre…', fingerprint)}`
 
 const stateOf = ({ saved }: Pick<GuestVault, 'saved'>) =>
   saved
@@ -185,10 +195,10 @@ toi. L'appareil doit être connecté à Tailscale pour synchroniser.</p>
 <p>Tant qu'il est ici, tout administrateur de Home Assistant peut le lire.
 ${used ? '' : 'Tu pourras le masquer une fois un premier appareil synchronisé.'}</p>
 ${used ? maskLink(fingerprint) : ''}
-${manage({ folder: MAIN_VAULT, masked: false }, used ? MAIN_REMOVAL : '')}`
+${manage({ folder: MAIN_VAULT, masked: false }, used ? mainRemoval(fingerprint) : '')}`
     : `<p>Il est masqué, et marche toujours. Pour brancher un autre appareil, reprends-le là où tu l'as rangé, ou
 dans les réglages de l'app sur un appareil déjà branché.</p>
-${manage({ folder: MAIN_VAULT, masked: true }, MAIN_REMOVAL)}`
+${manage({ folder: MAIN_VAULT, masked: true }, mainRemoval(fingerprint))}`
 
 function ready(
   { host, expires }: Extract<Connection, { step: 'ready' }>,
@@ -330,10 +340,10 @@ export function createPage({ vaults, connection, allowedFrom }: PageOptions) {
         : { done: `Le lien de ${vault.name} a changé. ${SEND_NOW}`, token }
     }
     if (vault.folder === MAIN_VAULT) {
-      // Un double clic ne doit pas supprimer aussi le coffre vide qui vient de le remplacer.
-      if (!vault.masked && !(await vaults.mainVaultUsed()))
-        return { problem: 'Ton coffre est déjà vide.' }
-      if (action === 'supprimer') return { confirm: confirmMainRemoval }
+      // Un double clic, ou une page rechargée, ne doit pas supprimer aussi le coffre qui l'a remplacé.
+      if (form.get('empreinte') !== vaults.access.fingerprint)
+        return { problem: 'Ton coffre ou son lien a changé depuis. Rien n’a été supprimé.' }
+      if (action === 'supprimer') return { confirm: confirmMainRemoval(vaults.access) }
       if (action === 'confirmer') {
         await vaults.discard(MAIN_VAULT)
         return {

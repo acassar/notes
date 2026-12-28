@@ -7,7 +7,7 @@ import { GuestVaults, TRASH_DAYS } from '../guests.ts'
 import { createPage } from '../homeassistant/page.ts'
 import { Processes } from '../homeassistant/processes.ts'
 import { connectionOf, type Connection } from '../homeassistant/tailscale.ts'
-import { Vaults } from '../homeassistant/vaults.ts'
+import { loadMainAccess, Vaults } from '../homeassistant/vaults.ts'
 import { createVaultServer } from '../server.ts'
 import { VaultStorage } from '../storage.ts'
 import { fingerprintOf, loadAccess } from '../token.ts'
@@ -246,7 +246,8 @@ describe("page de l'add-on", () => {
   })
 
   describe('coffre principal supprimé', () => {
-    const remove = (url: string) => post(url, { action: 'confirmer', coffre: '' })
+    const remove = (url: string, empreinte = fingerprintOf(MAIN)) =>
+      post(url, { action: 'confirmer', coffre: '', empreinte })
     const restore = async (url: string) =>
       post(url, { action: 'restaurer', coffre: (await guests.trash())[0]!.id })
     beforeEach(async () => {
@@ -257,7 +258,9 @@ describe("page de l'add-on", () => {
 
     it('le met à la corbeille après confirmation, et repart d’un coffre vide', async () => {
       const url = await open()
-      expect(await post(url, { action: 'supprimer', coffre: '' })).toContain('coffre vide ?')
+      expect(
+        await post(url, { action: 'supprimer', coffre: '', empreinte: fingerprintOf(MAIN) }),
+      ).toContain('coffre vide ?')
       expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('contenu')
 
       const html = await remove(url)
@@ -269,7 +272,10 @@ describe("page de l'add-on", () => {
       expect(await readdir(folder)).not.toContain('notes.coffre')
       expect(await readdir(join(folder, 'historique'))).toEqual([])
 
-      expect(await remove(url)).toContain('déjà vide')
+      // Page rechargée après que le nouveau coffre a servi.
+      await writeFile(join(folder, 'notes.coffre'), 'nouveau')
+      expect(await remove(url)).toContain('été supprimé')
+      expect(await readFile(join(folder, 'notes.coffre'), 'utf8')).toBe('nouveau')
       expect((await loadAccess(folder)).token).toBe(token)
       expect(await guests.trash()).toHaveLength(1)
     })
@@ -305,12 +311,17 @@ describe("page de l'add-on", () => {
       expect(await renew(MAIN)).toContain('pas le lien actuel')
     })
 
-    it('se termine après une coupure entre les notes et le nouveau lien', async () => {
+    it('se termine au démarrage suivant après une coupure', async () => {
       const url = await open()
-      await post(url, { action: 'masquer', empreinte: fingerprintOf(MAIN) })
+      await writeFile(join(folder, 'jeton'), MAIN)
+      // Coupé avant le départ des notes : rien n'est supprimé.
+      await mkdir(join(folder, 'corbeille', fingerprintOf(MAIN)), { recursive: true })
+      expect((await loadMainAccess(folder)).token).toBe(MAIN)
+      // Coupé entre leur départ et le nouveau lien.
       await guests.discardMain(fingerprintOf(MAIN), true)
-      await remove(url)
-      expect((await loadAccess(folder)).token).not.toBeNull()
+      const { token } = await loadMainAccess(folder)
+      expect(token).not.toBe(MAIN)
+      expect((await loadMainAccess(folder)).token).toBe(token)
       await restore(url)
       expect((await (await guests.find(MAIN))!.read())!.toString()).toBe('contenu')
     })
@@ -424,7 +435,14 @@ it('un programme qui ne veut pas s’arrêter est coupé, puis relancé', async 
   finish()
   await expect(operation).rejects.toThrow('raté')
   await expect.poll(starts, { timeout: 12_000 }).toBe(3)
-  program.restart()
+
+  // L'arrêt attend aussi une opération en cours.
+  let done = false
+  void program.whileStopped(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    done = true
+  })
   await processes.stop()
+  expect(done).toBe(true)
   await rm(folder, { recursive: true })
 }, 40_000)

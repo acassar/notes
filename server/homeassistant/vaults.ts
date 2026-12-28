@@ -2,11 +2,28 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { GuestVaults, type GuestVault } from '../guests.ts'
-import { createAccess, fingerprintOf, forgetToken, type Access } from '../token.ts'
+import {
+  createAccess,
+  fingerprintOf,
+  forgetToken,
+  loadAccess,
+  prepareAccess,
+  type Access,
+} from '../token.ts'
 import type { Restartable } from './processes.ts'
 
 /** Désigne le coffre du propriétaire ; les autres le sont par leur dossier. */
 export const MAIN_VAULT = ''
+
+/**
+ * À appeler avant de lancer le serveur. Finit une suppression du coffre principal coupée net : l'ancien
+ * lien rouvrirait sinon un coffre vide.
+ */
+export async function loadMainAccess(folder: string) {
+  const access = await loadAccess(folder)
+  const interrupted = await new GuestVaults(folder).mainDiscardInterrupted(access.fingerprint)
+  return interrupted ? createAccess(folder) : access
+}
 
 /** Le jeton, collé seul ou à la fin du lien. */
 const tokenIn = (link: string) => link.trim().split('#').at(-1)!
@@ -39,8 +56,9 @@ export class Vaults {
     // Arrêté : un appareil pourrait sinon renvoyer ses notes à la place qu'on vient de vider, et le
     // nouveau lien les ouvrirait. Et ce lien n'est créé qu'une fois les notes parties.
     await this.server.whileStopped(async () => {
+      const installNewLink = await prepareAccess(this.folder)
       await this.guests.discardMain(this.access.fingerprint, this.access.token === null)
-      this.access = await createAccess(this.folder)
+      this.access = await installNewLink()
     })
   }
 
