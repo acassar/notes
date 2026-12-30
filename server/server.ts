@@ -129,7 +129,7 @@ export function createVaultServer({ storage, fingerprint, guests, maxBytes }: Se
 
     const path = request.url?.split('?')[0]
     if (path === HEALTH_PATH) return answer(204)
-    if (path === INVITATIONS_PATH) {
+    if (path === INVITATIONS_PATH || path === `${FORMER_GUESTS_PATH}/invitations`) {
       if (request.method === 'OPTIONS') return answer(204)
       return handleInvitation(request, answer)
     }

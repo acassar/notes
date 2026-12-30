@@ -49,6 +49,8 @@ export async function encodeVault(key: VaultKey, content: VaultContent): Promise
   const { header } = content
   // La clé et l'en-tête doivent dire la même chose, sinon on écrirait en clair sans le vouloir.
   if ((key === NO_ENCRYPTION) !== isPlain(header)) throw new Error('Clé et coffre incohérents')
+  if (key === NO_ENCRYPTION && content.items.some(({ type }) => type === 'share'))
+    throw new Error('Les accès d’un partage ne s’écrivent pas en clair')
   const json = utf8(JSON.stringify(content))
   if (key === NO_ENCRYPTION)
     return concat(firstLine({ version: PLAIN, header, sha256: await sha256(json) }), json)

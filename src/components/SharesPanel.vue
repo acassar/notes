@@ -99,6 +99,8 @@ async function leave({ id, name }: Share) {
   busy.value = true
   const sent = await shares.flush(id)
   busy.value = false
+  // Verrouillé pendant l'attente : la question montrerait le nom du partage par-dessus.
+  if (vault.status !== 'open' || !vault.share(id)) return
   const sure = await confirmAction({
     title: `Quitter « ${name} » ?`,
     message:

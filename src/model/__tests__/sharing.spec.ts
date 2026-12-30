@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Item, Note, Picture, Versions } from '../items'
-import { mergeItems, textOf } from '../merge'
+import type { Item, Note, Picture, Share, Versions } from '../items'
+import { isActive, mergeItems, textOf } from '../merge'
 import { above, incoming, newLink, setApart, outgoing, sharedCounter } from '../sharing'
 
 const S = 'partage'
@@ -23,6 +23,7 @@ class Remote {
 class Device {
   mine = new Map<string, Item>()
   known = new Map<string, Item>()
+  isMember = () => this.mine.get(S)?.type !== 'deleted'
   constructor(readonly id: string) {}
 
   bump = (versions: Versions = {}, counter = this.id) => ({
@@ -56,10 +57,13 @@ class Device {
   }
   edit(id: string, text: string, picture?: string) {
     const before = this.note(id)
-    const share =
-      before.share && !before.share.stopped
-        ? { ...before.share, ...this.bumpShared(before.share.versions) }
-        : before.share
+    const { share: old } = before
+    const active = old && !old.stopped && !old.left
+    const share = !active
+      ? old
+      : this.isMember()
+        ? { ...old, ...this.bumpShared(old.versions) }
+        : { ...old, left: true as const }
     this.put({
       ...before,
       doc: doc(text, picture),
@@ -81,9 +85,12 @@ class Device {
   leave() {
     for (const note of setApart(S, this.mine, [])) this.set(note.id, note)
     this.known = new Map()
+    this.put({ id: S, type: 'deleted', ...this.bump(this.mine.get(S)?.versions) })
   }
   join = (shared: Remote) => {
     for (const note of setApart(S, this.mine, shared.items)) this.set(note.id, note)
+    const access = { name: '', url: '', token: '', secret: '', header: {} as Share['header'] }
+    this.put({ id: S, type: 'share', ...access, ...this.bump(this.mine.get(S)?.versions) })
   }
   purge(id: string) {
     const { versions, share } = this.note(id)
@@ -102,6 +109,7 @@ class Device {
     remote.writes++
   }
   syncShare(remote: Remote) {
+    if (!this.isMember()) return void this.known.clear()
     const mine = () => outgoing(S, this.mine, this.known, this.id)
     const { changed, remoteIsBehind } = mergeItems(mine(), remote.items)
     const remember = (items: Item[]) => {
@@ -211,6 +219,38 @@ describe('partage', () => {
     b.syncShare(shared)
     a.syncShare(shared)
     expect(a.text('n')).toContain('revenu')
+  })
+
+  it('quitter sans avoir pu envoyer, puis revenir : les appareils se calment', () => {
+    const { shared, a, b } = pair()
+    const own = new Remote()
+    const phone = new Device('p')
+    b.syncOwn(own)
+    phone.syncOwn(own)
+    b.edit('n', 'jamais envoyé')
+    b.leave()
+    b.syncOwn(own)
+    phone.syncOwn(own)
+    b.join(shared)
+    for (let turn = 0; turn < 10; turn++)
+      for (const device of [b, phone, a]) {
+        device.syncShare(shared)
+        if (device !== a) device.syncOwn(own)
+      }
+    expect(b.texts()).toHaveLength(2)
+    expect(phone.texts().sort()).toEqual(b.texts().sort())
+    expect(b.text('n')).toBe(a.text('n'))
+  })
+
+  it('arrêter puis partager de nouveau avant la synchro garde le dernier texte', () => {
+    const { shared, a, b } = pair()
+    a.edit('n', 'bonjour, puis la suite')
+    a.stop('n')
+    a.share('n')
+    a.syncShare(shared)
+    b.syncShare(shared)
+    expect(a.texts()).toHaveLength(1)
+    expect(b.text('n')).toContain('puis la suite')
   })
 
   it('une note tout juste partagée ailleurs ne crée pas de copie sur un appareil en retard', () => {
@@ -334,12 +374,16 @@ describe('partage', () => {
         const device = devices[random(4)]!
         const person = device.id.startsWith('a') ? 0 : 1
         const note = device.mine.get('n')
-        const action = random(9)
-        if (action < 3) device.syncShare(shared)
-        else if (action < 5) device.syncOwn(ownOf(device))
-        else if (note?.type !== 'note') continue
-        else if (action === 5) {
-          if (note.share && !note.share.stopped) {
+        const action = random(28)
+        if (action < 9) device.syncShare(shared)
+        else if (action < 15) device.syncOwn(ownOf(device))
+        else if (action === 15) {
+          if (device.isMember()) device.leave()
+          else device.join(shared)
+        } else if (note?.type !== 'note') continue
+        else if (action < 19) {
+          if (!device.isMember()) continue
+          if (isActive(note)) {
             stops++
             device.stop('n')
           } else {
@@ -347,10 +391,14 @@ describe('partage', () => {
             // Elle choisit de montrer son texte tel qu'il est maintenant.
             for (const one of typed) if (one.by === person) one.apart = false
           }
-        } else if (action === 6) device.set('n', { pinned: !note.pinned })
+        } else if (action < 21) device.set('n', { pinned: !note.pinned })
         else {
           const mark = `<${step}>`
-          typed.push({ by: person, mark, apart: !!note.share?.stopped })
+          typed.push({
+            by: person,
+            mark,
+            apart: !!note.share && !(isActive(note) && device.isMember()),
+          })
           const before = note.doc.content![0]!.content![0]!.text!
           device.edit('n', before + mark)
         }
@@ -383,7 +431,7 @@ describe('partage', () => {
       }
       const live = shared.items.filter((item) => item.type === 'note')
       for (const item of live)
-        for (const device of devices)
+        for (const device of devices.filter((one) => one.isMember()))
           expect(device.text(item.id), `tour ${round}`).toBe(textOf(item as Note))
     }
   })

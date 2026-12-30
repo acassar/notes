@@ -135,7 +135,22 @@ test('le partage suit la personne sur ses appareils, et reste après un verrouil
   await createVault(page)
   await settings(page)
   await connect(page, `${server.url}#${TOKEN}`)
+  // Le coffre partagé arrive au serveur, mais sa réponse se perd : recommencer suffit.
+  let lost = 0
+  await page.route(`${server.url}`, async (route) => {
+    const { authorization } = route.request().headers()
+    if (route.request().method() !== 'PUT' || authorization!.includes(TOKEN) || lost++)
+      return route.continue()
+    await route.fetch()
+    await route.abort()
+  })
+  await page.getByRole('button', { name: 'Créer un partage' }).click()
+  await page.getByLabel('Nom').fill('Voyage')
+  await page.getByRole('button', { name: 'Créer', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Serveur injoignable')
   await createShare(page, 'Voyage')
+  expect(lost).toBe(2)
+  await page.unroute(`${server.url}`)
   await back(page)
   await page.getByRole('link', { name: 'Voyage' }).click()
   // Créée depuis le partage, la note y est tout de suite.
@@ -153,7 +168,10 @@ test('le partage suit la personne sur ses appareils, et reste après un verrouil
   await phone.getByLabel('Leur phrase secrète').fill(PASSPHRASE)
   await phone.getByRole('button', { name: 'Ouvrir', exact: true }).click()
   await expect(noteLink(phone, 'Valise')).toContainText('Voyage')
-  await phone.goto('/reglages')
+  await settings(phone)
+  // Recharger avant la fin du branchement laisserait l'appareil sans serveur.
+  await expect(phone.getByText('1 note. À jour')).toBeVisible()
+  await phone.reload()
   await unlock(phone)
   await expect(phone.getByText('1 note. À jour')).toBeVisible()
 

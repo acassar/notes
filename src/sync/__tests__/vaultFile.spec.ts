@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromUtf8, sha256, utf8 } from '@/crypto/bytes'
 import { createPlainHeader, createVault, DamagedDataError, NO_ENCRYPTION } from '@/crypto/vault'
-import type { Notebook } from '@/model/items'
+import type { Item, Notebook } from '@/model/items'
 import { decodeVault, encodeVault, readHeader } from '../vaultFile'
 
 const items: Notebook[] = [
@@ -16,6 +16,23 @@ describe('coffre sans chiffrement', () => {
     expect(fromUtf8(bytes)).toContain('Été')
     expect(readHeader(bytes)).toEqual(content.header)
     expect(await decodeVault(NO_ENCRYPTION, bytes)).toEqual(content)
+  })
+
+  it('refuse d’écrire en clair les accès d’un partage', async () => {
+    const { header } = await createVault('une phrase')
+    const share: Item = {
+      id: 's',
+      type: 'share',
+      name: 'Partage',
+      url: 'https://exemple.fr/api/coffre',
+      token: 'jeton',
+      secret: 'secret',
+      header,
+      versions: { a: 1 },
+      updatedAt: 1,
+    }
+    const content = { header: createPlainHeader(), items: [share] }
+    await expect(encodeVault(NO_ENCRYPTION, content)).rejects.toThrow('en clair')
   })
 
   it('repère une écriture interrompue ou un contenu modifié', async () => {

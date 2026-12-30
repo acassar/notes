@@ -7,6 +7,7 @@ import {
 } from '@/crypto/vault'
 import type { Item } from '@/model/items'
 import { mergeItems } from '@/model/merge'
+import { withoutSharing } from '@/model/sharing'
 import {
   CancelledError,
   RemoteChangedError,
@@ -154,7 +155,8 @@ export class SyncEngine {
           // on la remplace.
           const old = await decodeVault(previous, bytes)
           this.stopIfCancelled()
-          this.merge(old.items)
+          // Un partage ajouté là-bas entre-temps : sans chiffrement, sa clé serait lisible.
+          this.merge(isPlain(this.local.header()) ? withoutSharing(old.items) : old.items)
           // Un coffre a pu rejoindre l'ancienne forme avant qu'elle soit remplacée.
           const now = this.local.header()
           if (old.header.absorbed)

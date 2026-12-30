@@ -132,6 +132,12 @@ function combineNotes(ours: Note, theirs: Note): Combined {
     const order = compareVersions(ours.share.versions, theirs.share.versions)
     if (order !== 'same' && (isActive(ours) || isActive(theirs)))
       return combineParts(ours, theirs, order)
+    // Revenue dans le partage d'un côté seulement : la remettre à part ferait recommencer sans fin.
+    if (
+      isActive(ours) !== isActive(theirs) &&
+      compareVersions(ours.versions, theirs.versions) === 'diverged'
+    )
+      return combineParts(ours, theirs, isActive(ours) ? 'newer' : 'older')
     // Le partage est fini des deux côtés : le texte est redevenu personnel.
     // À sa fin, un des appareils de la personne n'avait peut-être pas reçu le dernier texte.
     const uneven =

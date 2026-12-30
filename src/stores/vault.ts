@@ -289,7 +289,10 @@ export const useVaultStore = defineStore('vault', () => {
     }
     const changed: Note = { ...before, ...patch, ...bump(before) }
     if (editsText && isActive(before))
-      changed.share = { ...before.share!, ...bumpShared(before.share!) }
+      changed.share = shareOf(before)
+        ? { ...before.share!, ...bumpShared(before.share!) }
+        : // Partage quitté depuis un autre appareil : ce texte ne doit pas partir si on y revient.
+          { ...before.share!, left: true }
     commit(changed)
   }
 
@@ -626,6 +629,9 @@ export const useVaultStore = defineStore('vault', () => {
     const replaced = new Map<Item, Item>(kept)
     const target = await targetFor?.(nextKey)
     const db = await database()
+    // Reçu d'un autre appareil pendant l'attente : la clé du partage deviendrait lisible.
+    if (nextKey === NO_ENCRYPTION && shares.value.length)
+      throw new Error('Partages à quitter avant')
     const rows = await Promise.all(
       [...items.values(), ...copies].map(async (item) => ({
         id: item.id,

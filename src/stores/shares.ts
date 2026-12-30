@@ -11,7 +11,12 @@ import {
   takeInvitation,
   type ShareAccess,
 } from '@/sync/invitation'
-import { CancelledError, ProviderError } from '@/sync/provider'
+import {
+  CancelledError,
+  ProviderError,
+  RemoteChangedError,
+  UnreachableError,
+} from '@/sync/provider'
 import { ServerProvider, type ServerSettings } from '@/sync/serverProvider'
 import { decodeVault, encodeVault, readHeader } from '@/sync/vaultFile'
 import { explainSyncError, type SyncStatus } from './sync'
@@ -33,6 +38,8 @@ interface Link {
   engine?: SyncEngine
   /** Contenu du coffre partagé, vu à la dernière synchro. Seulement en mémoire. */
   known: ReadonlyMap<string, Item>
+  /** Faux tant que `known` ne dit rien. */
+  read: boolean
   running: Promise<void> | null
 }
 
@@ -53,6 +60,7 @@ export const useSharesStore = defineStore('shares', () => {
     let count = 0
     const remember = (items: Iterable<Item>) => {
       link.known = new Map([...items].map((item) => [item.id, item]))
+      link.read = true
       vault.takeShared(id, link.known)
     }
     return {
@@ -79,7 +87,7 @@ export const useSharesStore = defineStore('shares', () => {
   }
 
   async function open(share: Share) {
-    const link: Link = { known: new Map(), running: null }
+    const link: Link = { known: new Map(), read: false, running: null }
     links.set(share.id, link)
     setState(share.id, {})
     try {
@@ -135,20 +143,38 @@ export const useSharesStore = defineStore('shares', () => {
   // --- Créer, rejoindre, quitter ---------------------------------------------------------------
 
   /** Coffre déjà créé par le serveur, si la suite a échoué : inutile d'en demander un autre. */
-  let reserved: ServerSettings | null = null
+  let reserved: (ServerSettings & Awaited<ReturnType<typeof createSharedVault>>) | null = null
   /** Une invitation ne se prend qu'une fois : la garder permet de réessayer après une coupure. */
   let taken: { link: string; access: ShareAccess } | null = null
+
+  /** Vrai si l'envoi précédent était arrivé, et que seule sa réponse s'est perdue. */
+  async function holds(provider: ServerProvider, vaultId: string) {
+    const remote = await provider.read()
+    return remote.status === 'data' && readHeader(remote.bytes).vaultId === vaultId
+  }
 
   /** `server` : un coffre de la personne sur le serveur qui créera le coffre partagé. */
   async function create(name: string, server: ServerSettings) {
     if (reserved?.url !== server.url)
-      reserved = { url: server.url, token: await requestSharedVault(server) }
-    const settings = reserved
-    const { header, key, secret } = await createSharedVault()
-    await new ServerProvider(settings).write(await encodeVault(key, { header, items: [] }), null)
-    reserved = null
+      reserved = {
+        url: server.url,
+        token: await requestSharedVault(server),
+        ...(await createSharedVault()),
+      }
+    const { url, token, header, key, secret } = reserved
+    const provider = new ServerProvider({ url, token })
+    try {
+      await provider.write(await encodeVault(key, { header, items: [] }), null)
+    } catch (error) {
+      if (!(error instanceof RemoteChangedError && (await holds(provider, header.vaultId)))) {
+        // Sans réseau, le même coffre resservira. Sinon, mieux vaut en demander un autre.
+        if (!(error instanceof UnreachableError)) reserved = null
+        throw error
+      }
+    }
     if (vault.status !== 'open') return null
-    return vault.addShare({ ...settings, name, header, secret })
+    reserved = null
+    return vault.addShare({ url, token, name, header, secret })
   }
 
   async function join(link: string) {
@@ -188,6 +214,12 @@ export const useSharesStore = defineStore('shares', () => {
         `La fin du partage avec « ${old.name} » n'est pas encore envoyée. Réessaie bientôt.`,
       )
       void run(old.id)
+      return
+    }
+    // Elle y a peut-être déjà été : sans l'avoir lu, son nouveau lien pourrait passer pour ancien.
+    if (before && !links.get(id)?.read) {
+      showToast('Ce partage n’a pas encore pu être lu. Réessaie une fois le serveur joignable.')
+      void run(id)
       return
     }
     vault.shareNote(noteId, id, links.get(id)?.known ?? new Map())

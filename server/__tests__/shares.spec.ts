@@ -79,6 +79,16 @@ describe('invitations', () => {
     expect(await answers.find(({ status }) => status === 200)!.text()).toBe('secret')
   })
 
+  it('se demandent aussi à l’ancienne adresse des coffres', async () => {
+    const answer = await fetch(`${origin}/api/coffres/invitations`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${await createShared()}` },
+      body: 'secret',
+    })
+    expect(answer.status).toBe(201)
+    expect((await call('DELETE', '/invitations', await answer.text())).status).toBe(200)
+  })
+
   it('expirent', async () => {
     const code = await invite(await createShared())
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + INVITATION_HOURS * 60 * 60_000 + 1 })

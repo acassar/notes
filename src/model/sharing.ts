@@ -87,6 +87,10 @@ export function incoming(shareId: string, mine: Items, known: Items, deviceId: s
       const copy = conflictCopy(ours)
       if (!current(copy.id)) changed.set(copy.id, copy)
     }
+    // Partie avec un texte jamais envoyé : revenir à un numéro plus petit ferait gagner, à chaque
+    // synchro, l'appareil de la personne qui la croit encore à part.
+    if (left && ['newer', 'diverged'].includes(compareVersions(ours.share.versions, versions)))
+      share.versions = above(joinVersions(ours.share.versions, versions), sharedCounter(deviceId))
     const next: Note = {
       ...ours,
       title: theirs.title,
@@ -119,10 +123,11 @@ export function incoming(shareId: string, mine: Items, known: Items, deviceId: s
 /** Le lien à donner à une note qu'on partage. `there` : ce que le partage contient à sa place. */
 export function newLink(shareId: string, note: Note, there: Item | undefined, deviceId: string) {
   const updatedAt = Date.now()
-  // Déjà partagée depuis ailleurs : `incoming` en prendra le texte, et gardera celui d'ici à côté.
-  if (there?.type === 'note')
-    return { id: shareId, versions: there.versions, updatedAt, left: true } satisfies NoteShare
   const before = note.share?.id === shareId ? note.share.versions : {}
+  // Déjà partagée depuis ailleurs : `incoming` en prendra le texte, et gardera celui d'ici à côté.
+  // Sauf si le partage a seulement du retard : la fin décidée ici n'était pas encore partie.
+  if (there?.type === 'note' && compareVersions(before, there.versions) !== 'newer')
+    return { id: shareId, versions: there.versions, updatedAt, left: true } satisfies NoteShare
   const versions = above(joinVersions(before, there?.versions ?? {}), sharedCounter(deviceId))
   return { id: shareId, versions, updatedAt } satisfies NoteShare
 }
