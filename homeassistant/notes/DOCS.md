@@ -64,6 +64,15 @@ le lien d'un coffre ouvert à quelqu'un d'autre, et donc télécharger ce coffre
 2. Donne-lui accès au serveur : dans Tailscale, menu de la machine « notes », « Share ». Elle n'aura
    accès qu'à cette machine, pas au reste de ton réseau.
 
+## Partager des notes
+
+Dans l'app : Réglages, « Créer un partage », puis « Inviter ». Rien à faire ici. La personne invitée doit
+seulement avoir accès à la machine « notes » (étape 2 ci-dessus), même si ses propres notes sont ailleurs.
+
+Le coffre partagé apparaît sur cette page sous le nom « Partage » ou « Partage de… ». Le serveur ne connaît
+ni son vrai nom, ni son contenu. Chaque coffre peut en créer dix. Une invitation vaut 24 heures, et un
+redémarrage de l'add-on l'annule.
+
 ## Supprimer un coffre
 
 Sur la page de l'add-on, sous le nom du coffre : « Gérer », puis « Supprimer le coffre… », et confirme.

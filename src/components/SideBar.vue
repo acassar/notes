@@ -10,6 +10,7 @@ import {
   Settings,
   Star,
   Trash2,
+  Users,
 } from '@lucide/vue'
 import PlaceBadge from './PlaceBadge.vue'
 import { askText } from '@/composables/useDialogs'
@@ -25,6 +26,15 @@ const counts = computed(() => {
   for (const { notebookId } of vault.notes)
     if (notebookId) byNotebook.set(notebookId, (byNotebook.get(notebookId) ?? 0) + 1)
   return byNotebook
+})
+
+const sharedCounts = computed(() => {
+  const byShare = new Map<string, number>()
+  for (const note of vault.notes) {
+    const id = vault.shareOf(note)?.id
+    if (id) byShare.set(id, (byShare.get(id) ?? 0) + 1)
+  }
+  return byShare
 })
 
 /** Les carnets à plat, chacun suivi des siens, avec leur profondeur. */
@@ -62,6 +72,20 @@ async function addNotebook() {
         <Trash2 :size="18" /> <span>Corbeille</span>
         <i v-if="vault.trash.length">{{ vault.trash.length }}</i>
       </RouterLink>
+
+      <template v-if="vault.shares.length">
+        <div class="heading"><h2>Partages</h2></div>
+        <RouterLink
+          v-for="share in vault.shares"
+          :key="share.id"
+          :to="`/partage/${share.id}`"
+          class="row"
+          :class="{ on: route.params.id === share.id }"
+        >
+          <Users :size="18" /> <span>{{ share.name }}</span>
+          <i>{{ sharedCounts.get(share.id) }}</i>
+        </RouterLink>
+      </template>
 
       <div class="heading">
         <h2>Carnets</h2>

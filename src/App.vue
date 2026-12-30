@@ -6,12 +6,14 @@ import { useAutoLock } from '@/composables/useAutoLock'
 import { dismissDialog } from '@/composables/useDialogs'
 import { usePlaceColor } from '@/composables/usePlace'
 import { usePreferencesStore } from '@/stores/preferences'
+import { useSharesStore } from '@/stores/shares'
 import { useVaultStore } from '@/stores/vault'
 import UnlockView from '@/views/UnlockView.vue'
 import WelcomeView from '@/views/WelcomeView.vue'
 
 const vault = useVaultStore()
 usePreferencesStore()
+useSharesStore()
 usePlaceColor()
 useAutoLock()
 vault.beforeLock.add(dismissDialog)

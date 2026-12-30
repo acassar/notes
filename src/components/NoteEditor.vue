@@ -11,6 +11,8 @@ import {
   RotateCcw,
   Star,
   Trash2,
+  UserMinus,
+  Users,
   X,
 } from '@lucide/vue'
 import EditorToolbar from './EditorToolbar.vue'
@@ -21,6 +23,7 @@ import { createExtensions } from '@/editor/extensions'
 import { noteToMarkdown, notesToZip } from '@/editor/markdown'
 import { shrinkPicture } from '@/editor/picture'
 import { pictureIds } from '@/model/text'
+import { useSharesStore } from '@/stores/shares'
 import { useVaultStore, type PastVersion } from '@/stores/vault'
 import { download, safeName } from '@/utils/download'
 import { fullDate } from '@/utils/format'
@@ -29,7 +32,9 @@ const { noteId } = defineProps<{ noteId: string }>()
 const emit = defineEmits<{ close: [] }>()
 
 const vault = useVaultStore()
+const shares = useSharesStore()
 const note = computed(() => vault.note(noteId))
+const share = computed(() => vault.shareOf(note.value))
 const trashed = computed(() => note.value?.trashedAt != null)
 
 const title = ref(note.value?.title ?? '')
@@ -155,18 +160,38 @@ const moveTo = (event: Event) =>
 function putInTrash() {
   flush()
   vault.updateNote(noteId, { trashedAt: Date.now() })
-  showToast('Note mise à la corbeille.', () => vault.updateNote(noteId, { trashedAt: null }))
+  const text = share.value
+    ? 'Note mise à ta corbeille. Les autres la gardent.'
+    : 'Note mise à la corbeille.'
+  showToast(text, () => vault.updateNote(noteId, { trashedAt: null }))
   emit('close')
 }
 
 async function deleteForever() {
   const sure = await confirmAction({
     title: 'Supprimer pour toujours ?',
-    message: 'La note disparaîtra aussi de tes autres appareils.',
+    message: share.value
+      ? `La note disparaîtra aussi de tes autres appareils, sans pouvoir revenir. Elle reste dans « ${share.value.name} » pour les autres.`
+      : 'La note disparaîtra aussi de tes autres appareils.',
     action: 'Supprimer',
     danger: true,
   })
   if (sure) vault.purge([noteId])
+}
+
+function shareWith(id: string) {
+  menu.value?.hidePopover()
+  shares.share(noteId, id)
+}
+
+async function stopSharing() {
+  menu.value?.hidePopover()
+  const sure = await confirmAction({
+    title: 'Ne plus partager cette note ?',
+    message: `Elle est retirée de « ${share.value!.name} » pour tout le monde. Chacun garde la note telle qu'il l'a, et les changements ne se suivent plus.`,
+    action: 'Ne plus partager',
+  })
+  if (sure) vault.unshareNote(noteId)
 }
 
 function exportNote() {
@@ -255,6 +280,14 @@ function restore(version: PastVersion) {
         <div id="note-menu" ref="menu" popover class="menu">
           <button @click="openVersions"><History :size="18" /> Versions précédentes</button>
           <button @click="exportNote"><Download :size="18" /> Exporter en Markdown</button>
+          <button v-if="share" @click="stopSharing">
+            <UserMinus :size="18" /> Ne plus partager
+          </button>
+          <template v-else>
+            <button v-for="to in vault.shares" :key="to.id" @click="shareWith(to.id)">
+              <Users :size="18" /> <span>Partager dans « {{ to.name }} »</span>
+            </button>
+          </template>
           <button class="danger" @click="putInTrash">
             <Trash2 :size="18" /> Mettre à la corbeille
           </button>
@@ -275,6 +308,9 @@ function restore(version: PastVersion) {
         @keydown.enter.prevent="editor?.commands.focus('start')"
       ></textarea>
       <div class="tags">
+        <RouterLink v-if="share" :to="`/partage/${share.id}`" class="tag shared">
+          <Users :size="14" aria-label="Partagée dans" /> {{ share.name }}
+        </RouterLink>
         <span v-for="tag in note.tags" :key="tag" class="tag">
           #{{ tag }}
           <button v-if="!trashed" :aria-label="`Retirer le tag ${tag}`" @click="removeTag(tag)">
@@ -413,6 +449,12 @@ header {
   padding: 3px 5px 3px 10px;
   border-radius: 99px;
   background: var(--accent-soft);
+}
+.shared {
+  gap: 6px;
+  padding-right: 10px;
+  color: var(--accent);
+  text-decoration: none;
 }
 .tag button {
   display: grid;

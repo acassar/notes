@@ -297,6 +297,9 @@ describe('synchro', () => {
     const a = new Device('a', remote)
     const b = new Device('b', remote)
     b.add('secret de b')
+    const access = { url: '', token: 'jeton', secret: '', header }
+    const share = { id: 's', type: 'share' as const, name: 'Partage', ...access }
+    b.map.set('s', { ...share, versions: { b: 1 }, updatedAt: 1 })
     await b.engine.sync()
     a.previous = { vaultId: header.vaultId, key }
     a.key = NO_ENCRYPTION
@@ -308,7 +311,9 @@ describe('synchro', () => {
     expect(a.names()).toEqual([])
     await a.engine.sync({ expose: true })
     expect(isPlain(readHeader(remote.bytes!))).toBe(true)
+    // Le partage que b avait ajouté reste chez lui : ici, ses accès seraient lisibles.
     expect(a.names()).toEqual(['secret de b'])
+    expect(a.map.has('s')).toBe(false)
   })
 
   it("refuse le coffre de quelqu'un d'autre, même pour réparer", async () => {

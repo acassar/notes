@@ -82,9 +82,11 @@ export class Vaults {
   }
 
   /** Rend null pour un coffre inconnu : `vault` vient d'un formulaire. */
-  async find(vault: string): Promise<Pick<GuestVault, 'name' | 'folder' | 'masked'> | null> {
+  async find(
+    vault: string,
+  ): Promise<Pick<GuestVault, 'name' | 'folder' | 'masked' | 'shared'> | null> {
     if (vault === MAIN_VAULT)
-      return { name: '', folder: MAIN_VAULT, masked: this.access.token === null }
+      return { name: '', folder: MAIN_VAULT, masked: this.access.token === null, shared: false }
     return (await this.others()).find(({ folder }) => folder === vault) ?? null
   }
 

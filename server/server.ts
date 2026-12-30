@@ -2,10 +2,12 @@
 import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { GuestVaults } from './guests.ts'
+import { Invitations, LARGEST_INVITATION } from './invitations.ts'
 import { etagOf, type VaultStorage } from './storage.ts'
 import { fingerprintOf } from './token.ts'
 
 export const VAULT_PATH = '/api/coffre'
+export const INVITATIONS_PATH = `${VAULT_PATH}/invitations`
 /** Adresse des coffres créés depuis l'app par une version précédente. */
 const FORMER_GUESTS_PATH = '/api/coffres'
 export const HEALTH_PATH = '/api/sante'
@@ -56,6 +58,7 @@ export function createVaultServer({ storage, fingerprint, guests, maxBytes }: Se
     return given.length === expected.length && timingSafeEqual(given, expected)
   }
 
+  const invitations = new Invitations()
   const transfers = new Map<VaultStorage, number>()
 
   /** Rend faux si trop d'échanges sont en cours : l'appareil réessaiera. */
@@ -81,14 +84,43 @@ export function createVaultServer({ storage, fingerprint, guests, maxBytes }: Se
     return guestToken ? guests.find(guestToken) : null
   }
 
+  async function handleInvitation(
+    request: IncomingMessage,
+    answer: (status: number, body?: Buffer | string) => void,
+  ) {
+    const token = tokenOf(request)
+    if (!token) return answer(401)
+    // Prendre l'invitation la supprime : le lien, resté dans une conversation, n'ouvre plus rien.
+    if (request.method === 'DELETE') {
+      const content = invitations.take(token)
+      return content ? answer(200, content) : answer(404)
+    }
+    if (request.method !== 'POST') return answer(405)
+    if (authorized(request) || !(await guests.find(token))) return answer(401)
+    const id = fingerprintOf(token)
+    // Le coffre de quelqu'un ne se partage pas : seulement ceux créés pour ça.
+    if (!(await guests.isShared(id))) return answer(403)
+    const content = await readBody(request, LARGEST_INVITATION)
+    if (!content) return answer(413)
+    if (!content.length) return answer(400)
+    return answer(201, invitations.add(id, content))
+  }
+
+  /** Un nouveau coffre à partager, pour qui a déjà le sien sur ce serveur. Rend son jeton. */
+  async function createShared(request: IncomingMessage) {
+    const creator = authorized(request) ? fingerprint : fingerprintOf(tokenOf(request)!)
+    if (await guests.isShared(creator)) return null
+    return guests.addShared(creator)
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    const answer = (status: number, body?: Buffer) => response.writeHead(status).end(body)
+    const answer = (status: number, body?: Buffer | string) => response.writeHead(status).end(body)
 
     response.setHeader('Cache-Control', 'no-store')
     // L'app peut être ouverte depuis n'importe quelle adresse : c'est le jeton qui protège, et aucun
     // cookie n'est en jeu.
     response.setHeader('Access-Control-Allow-Origin', '*')
-    response.setHeader('Access-Control-Allow-Methods', 'GET, PUT')
+    response.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE')
     response.setHeader(
       'Access-Control-Allow-Headers',
       'Authorization, Content-Type, If-Match, If-None-Match',
@@ -97,10 +129,18 @@ export function createVaultServer({ storage, fingerprint, guests, maxBytes }: Se
 
     const path = request.url?.split('?')[0]
     if (path === HEALTH_PATH) return answer(204)
+    if (path === INVITATIONS_PATH || path === `${FORMER_GUESTS_PATH}/invitations`) {
+      if (request.method === 'OPTIONS') return answer(204)
+      return handleInvitation(request, answer)
+    }
     if (path !== VAULT_PATH && path !== FORMER_GUESTS_PATH) return answer(404)
     if (request.method === 'OPTIONS') return answer(204)
     const vault = await vaultFor(request)
     if (!vault) return answer(401)
+    if (request.method === 'POST') {
+      const token = await createShared(request)
+      return token ? answer(201, token) : answer(409)
+    }
     // Parti pendant la recherche du coffre : « close » est déjà passé, sa place ne serait jamais rendue.
     if (response.destroyed || request.destroyed) return
     if (!takePlace(vault, request, response)) return answer(503)
@@ -129,7 +169,7 @@ export function createVaultServer({ storage, fingerprint, guests, maxBytes }: Se
       return answer(204)
     }
 
-    response.setHeader('Allow', 'GET, PUT, OPTIONS')
+    response.setHeader('Allow', 'GET, PUT, POST, OPTIONS')
     return answer(405)
   }
 

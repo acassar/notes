@@ -265,6 +265,9 @@ export const useSyncStore = defineStore('sync', () => {
   /** De quoi brancher un autre appareil : à ne copier que sur demande. */
   const link = () => (server ? `${server.url}#${server.token}` : '')
 
+  /** Le serveur du coffre personnel, s'il y en a un : il sait aussi créer un coffre partagé. */
+  const personalServer = () => server
+
   /** Un réglage n'est retenu que si la première synchro est passée. */
   async function keepIfWorking(mine: SyncEngine | null, chosen: Place) {
     // Verrouillé ou débranché pendant l'attente : ne pas toucher à ce qui a été branché depuis.
@@ -444,6 +447,7 @@ export const useSyncStore = defineStore('sync', () => {
     kind,
     place,
     link,
+    personalServer,
     run,
     connectFile,
     connectServer,

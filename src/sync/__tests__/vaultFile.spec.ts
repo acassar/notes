@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromUtf8, sha256, utf8 } from '@/crypto/bytes'
 import { createPlainHeader, createVault, DamagedDataError, NO_ENCRYPTION } from '@/crypto/vault'
-import type { Notebook } from '@/model/items'
+import type { Item, Notebook } from '@/model/items'
 import { decodeVault, encodeVault, readHeader } from '../vaultFile'
 
 const items: Notebook[] = [
@@ -16,6 +16,23 @@ describe('coffre sans chiffrement', () => {
     expect(fromUtf8(bytes)).toContain('Été')
     expect(readHeader(bytes)).toEqual(content.header)
     expect(await decodeVault(NO_ENCRYPTION, bytes)).toEqual(content)
+  })
+
+  it('refuse d’écrire en clair les accès d’un partage', async () => {
+    const { header } = await createVault('une phrase')
+    const share: Item = {
+      id: 's',
+      type: 'share',
+      name: 'Partage',
+      url: 'https://exemple.fr/api/coffre',
+      token: 'jeton',
+      secret: 'secret',
+      header,
+      versions: { a: 1 },
+      updatedAt: 1,
+    }
+    const content = { header: createPlainHeader(), items: [share] }
+    await expect(encodeVault(NO_ENCRYPTION, content)).rejects.toThrow('en clair')
   })
 
   it('repère une écriture interrompue ou un contenu modifié', async () => {
@@ -47,5 +64,19 @@ describe('coffre sans chiffrement', () => {
     await expect(decodeVault(key, forged)).rejects.toBeInstanceOf(DamagedDataError)
     await expect(encodeVault(NO_ENCRYPTION, { header, items })).rejects.toThrow('incohérents')
     await expect(encodeVault(undefined as never, { header, items })).rejects.toThrow(TypeError)
+  })
+})
+
+describe('coffre avec des partages', () => {
+  it('change de version, pour qu’une app plus ancienne le refuse au lieu de mal le fusionner', async () => {
+    const { header, key } = await createVault('une phrase')
+    const versionOf = (bytes: Uint8Array<ArrayBuffer>) =>
+      JSON.parse(fromUtf8(bytes.subarray(0, bytes.indexOf(10)))).version
+    expect(versionOf(await encodeVault(key, { header, items }))).toBe(1)
+    const share = { id: 'p', versions: { pa: 1 }, updatedAt: 1, stopped: true as const }
+    const linked = [{ id: 'n', type: 'deleted' as const, versions: { a: 1 }, updatedAt: 1, share }]
+    const bytes = await encodeVault(key, { header, items: linked })
+    expect(versionOf(bytes)).toBe(3)
+    expect(await decodeVault(key, bytes)).toEqual({ header, items: linked })
   })
 })

@@ -11,6 +11,9 @@
  * Version 2, sans chiffrement :
  *   ligne 1 : la même, plus l'empreinte SHA-256 de la suite, pour repérer une écriture interrompue
  *   ensuite : JSON { header, items }, lisible avec n'importe quel éditeur de texte
+ *
+ * Version 3 : comme la 1, avec des notes partagées ou des partages. Une app plus ancienne fusionnerait
+ * mal ces notes : elle doit refuser ce coffre, et se mettre à jour. Les autres restent en version 1.
  */
 import { concat, fromUtf8, gunzip, gzip, sha256, utf8, type Bytes } from '@/crypto/bytes'
 import {
@@ -27,6 +30,7 @@ import type { Item } from '@/model/items'
 const FORMAT = 'notes-coffre'
 const ENCRYPTED = 1
 const PLAIN = 2
+const ENCRYPTED_SHARING = 3
 const NEWLINE = 10
 
 export class NotAVaultError extends Error {}
@@ -39,17 +43,19 @@ export interface VaultContent {
 
 const firstLine = (fields: object) => utf8(`${JSON.stringify({ format: FORMAT, ...fields })}\n`)
 
+const usesSharing = (item: Item) => item.type === 'share' || 'share' in item
+
 export async function encodeVault(key: VaultKey, content: VaultContent): Promise<Bytes> {
   const { header } = content
   // La clé et l'en-tête doivent dire la même chose, sinon on écrirait en clair sans le vouloir.
   if ((key === NO_ENCRYPTION) !== isPlain(header)) throw new Error('Clé et coffre incohérents')
+  if (key === NO_ENCRYPTION && content.items.some(({ type }) => type === 'share'))
+    throw new Error('Les accès d’un partage ne s’écrivent pas en clair')
   const json = utf8(JSON.stringify(content))
   if (key === NO_ENCRYPTION)
     return concat(firstLine({ version: PLAIN, header, sha256: await sha256(json) }), json)
-  return concat(
-    firstLine({ version: ENCRYPTED, header }),
-    await seal(key, await gzip(json), header.vaultId),
-  )
+  const version = content.items.some(usesSharing) ? ENCRYPTED_SHARING : ENCRYPTED
+  return concat(firstLine({ version, header }), await seal(key, await gzip(json), header.vaultId))
 }
 
 interface FirstLine {
@@ -68,7 +74,7 @@ function split(bytes: Bytes): { first: FirstLine; body: Bytes } {
     throw new NotAVaultError()
   }
   if (end < 0 || first?.format !== FORMAT || !first.header) throw new NotAVaultError()
-  if (first.version !== ENCRYPTED && first.version !== PLAIN) throw new NewerFormatError()
+  if (![ENCRYPTED, PLAIN, ENCRYPTED_SHARING].includes(first.version!)) throw new NewerFormatError()
   if ((first.version === PLAIN) !== isPlain(first.header)) throw new DamagedDataError()
   return { first: first as FirstLine, body: bytes.subarray(end + 1) }
 }

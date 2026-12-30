@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { CloudOff, Pin, Star } from '@lucide/vue'
+import { CloudOff, Pin, Star, Users } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import type { Note } from '@/model/items'
 import { plainText } from '@/model/text'
+import { useSharesStore } from '@/stores/shares'
 import { useSyncStore } from '@/stores/sync'
+import { useVaultStore } from '@/stores/vault'
 import { shortDate } from '@/utils/format'
 
 defineProps<{ notes: Note[]; openId?: string }>()
 const route = useRoute()
 const sync = useSyncStore()
+const shares = useSharesStore()
+const vault = useVaultStore()
 
 /** Juste après une frappe, l'envoi va partir : on ne signale que ce qui est bloqué. */
 const isStuck = (note: Note) =>
@@ -39,6 +43,14 @@ const preview = (note: Note) => plainText(note.doc).slice(0, 160).replaceAll('\n
         </span>
         <span class="preview">{{ preview(note) || 'Note vide' }}</span>
         <span class="meta">
+          <span v-if="vault.shareOf(note)" class="shared">
+            <Users :size="12" aria-label="Partagée dans" /> {{ vault.shareOf(note)!.name }}
+            <CloudOff
+              v-if="shares.isStuck(note)"
+              :size="12"
+              aria-label="Partage en attente du serveur"
+            />
+          </span>
           {{ shortDate(note.updatedAt) }}
           <template v-for="tag in note.tags" :key="tag"> #{{ tag }}</template>
         </span>
@@ -91,6 +103,22 @@ a.on {
 }
 .title .stuck {
   color: var(--muted);
+}
+.shared {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 60%;
+  margin-right: 4px;
+  padding: 1px 8px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  vertical-align: middle;
+}
+a.on .shared {
+  background: var(--surface);
 }
 .preview {
   color: var(--muted);
