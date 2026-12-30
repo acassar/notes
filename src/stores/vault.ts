@@ -19,8 +19,25 @@ import {
   type VaultHeader,
   type VaultKey,
 } from '@/crypto/vault'
-import { EMPTY_DOC, type Item, type Note, type Notebook, type Picture } from '@/model/items'
-import { conflictCopy, joinVersions, mergeItems, textOf } from '@/model/merge'
+import {
+  EMPTY_DOC,
+  type Item,
+  type Note,
+  type Notebook,
+  type Picture,
+  type Share,
+  type Versions,
+} from '@/model/items'
+import { conflictCopy, isActive, joinVersions, mergeItems, textOf } from '@/model/merge'
+import {
+  above,
+  incoming,
+  newLink,
+  outgoing,
+  setApart,
+  sharedCounter,
+  withoutSharing,
+} from '@/model/sharing'
 import { pictureIds } from '@/model/text'
 import {
   database,
@@ -115,6 +132,7 @@ export const useVaultStore = defineStore('vault', () => {
   const notebooks = computed(() =>
     every('notebook').sort((a, b) => a.name.localeCompare(b.name, 'fr')),
   )
+  const shares = computed(() => every('share').sort((a, b) => a.name.localeCompare(b.name, 'fr')))
   const tags = computed(() => {
     const counts = new Map<string, number>()
     for (const note of notes.value)
@@ -216,10 +234,11 @@ export const useVaultStore = defineStore('vault', () => {
 
   // --- Modifications -----------------------------------------------------------------------
 
-  const bump = (item?: Item) => ({
-    versions: { ...item?.versions, [deviceId]: (item?.versions[deviceId] ?? 0) + 1 },
+  const bump = (item?: { versions: Versions }, counter = deviceId) => ({
+    versions: above(item?.versions ?? {}, counter),
     updatedAt: Date.now(),
   })
+  const bumpShared = (share: { versions: Versions }) => bump(share, sharedCounter(deviceId))
 
   function commit(...changed: Item[]) {
     for (const item of changed) {
@@ -237,6 +256,9 @@ export const useVaultStore = defineStore('vault', () => {
   const note = (id?: string | null) => find('note', id)
   const notebook = (id?: string | null) => find('notebook', id)
   const picture = (id?: string | null) => find('picture', id)
+  const share = (id?: string | null) => find('share', id)
+  /** Le partage que suit cette note, ou rien si elle n'est qu'à cette personne. */
+  const shareOf = (of?: Note) => (of && isActive(of) ? share(of.share!.id) : undefined)
 
   function addNote(initial: NotePatch = {}): Note {
     const created: Note = {
@@ -265,7 +287,10 @@ export const useVaultStore = defineStore('vault', () => {
       if (before.title || before.doc !== EMPTY_DOC) snapshot(before)
       else lastSnapshot.set(id, Date.now())
     }
-    commit({ ...before, ...patch, ...bump(before) })
+    const changed: Note = { ...before, ...patch, ...bump(before) }
+    if (editsText && isActive(before))
+      changed.share = { ...before.share!, ...bumpShared(before.share!) }
+    commit(changed)
   }
 
   function purge(ids: string[]) {
@@ -278,7 +303,12 @@ export const useVaultStore = defineStore('vault', () => {
       .filter((id) => !kept.has(id) && picture(id))
     const targets = [...new Set([...ids, ...orphans])].map((id) => items.get(id)!)
     if (!targets.length) return
-    commit(...targets.map((item): Item => ({ id: item.id, type: 'deleted', ...bump(item) })))
+    commit(
+      ...targets.map((item): Item => {
+        const stopped = item.type === 'note' && item.share?.stopped ? item.share : undefined
+        return { id: item.id, type: 'deleted', ...bump(item), ...(stopped && { share: stopped }) }
+      }),
+    )
     enqueue(async () => {
       const db = await database()
       for (const id of ids) await db.delete('history', historyRange(id))
@@ -334,6 +364,72 @@ export const useVaultStore = defineStore('vault', () => {
     return created
   }
 
+  // --- Partages ------------------------------------------------------------------------------
+
+  /** `there` : ce que le partage contient déjà. */
+  function addShare(
+    added: Pick<Share, 'name' | 'url' | 'token' | 'secret' | 'header'>,
+    there: readonly Item[] = [],
+  ) {
+    if (!encrypted.value) throw new Error('Un partage demande un coffre chiffré')
+    flushEditors()
+    const id = added.header.vaultId
+    commit(...setApart(id, items, there).map((n) => ({ ...n, ...bump(n) })), {
+      ...added,
+      id,
+      type: 'share',
+      ...bump(items.get(id)),
+    })
+    return id
+  }
+
+  /** Ses notes restent ici, à part de celles des autres personnes. */
+  function removeShare(id: string) {
+    const gone = share(id)
+    if (!gone) return
+    flushEditors()
+    commit(
+      { id, type: 'deleted', ...bump(gone) },
+      ...setApart(id, items, []).map((n) => ({ ...n, ...bump(n) })),
+    )
+  }
+
+  /** `known` : le contenu du coffre partagé, s'il a déjà été lu. */
+  function shareNote(id: string, shareId: string, known: ReadonlyMap<string, Item>) {
+    flushEditors()
+    const before = note(id)
+    if (!before || !share(shareId) || shareOf(before)) return
+    const link = newLink(shareId, before, known.get(id), deviceId)
+    commit({ ...before, ...bump(before), share: link })
+    takeShared(shareId, known)
+  }
+
+  function unshareNote(id: string) {
+    flushEditors()
+    const before = note(id)
+    if (!before?.share || !isActive(before)) return
+    const stopped = { ...before.share, ...bumpShared(before.share), stopped: true as const }
+    commit({ ...before, ...bump(before), share: stopped })
+  }
+
+  /** Le contenu du coffre partagé, une fois ajouté ce qui a changé ici. */
+  function sharedItems(shareId: string, known: ReadonlyMap<string, Item>) {
+    flushEditors()
+    return outgoing(shareId, items, known, deviceId)
+  }
+
+  /** Reporte dans le coffre personnel ce que contient le coffre partagé. */
+  function takeShared(shareId: string, known: ReadonlyMap<string, Item>) {
+    if (!share(shareId)) return
+    const changed = incoming(shareId, items, known, deviceId)
+    if (!changed.length) return
+    for (const item of changed) {
+      const before = note(item.id)
+      if (before && item.type === 'note' && textOf(item) !== textOf(before)) snapshot(before)
+    }
+    commit(...changed)
+  }
+
   async function pastVersions(noteId: string): Promise<PastVersion[]> {
     const withKey = key!
     const rows = await (await database()).getAll('history', historyRange(noteId))
@@ -385,7 +481,8 @@ export const useVaultStore = defineStore('vault', () => {
   /** Ajoute le contenu d'une sauvegarde à celui du coffre ouvert. */
   function importItems(imported: Item[]) {
     flushEditors()
-    const { changed } = mergeItems(items, imported)
+    // Sans chiffrement, la clé d'un partage serait lisible.
+    const { changed } = mergeItems(items, encrypted.value ? imported : withoutSharing(imported))
     if (!changed.length) return 0
     applyRemote(changed, changed)
     revision.value++
@@ -600,8 +697,11 @@ export const useVaultStore = defineStore('vault', () => {
     }
   }
 
-  const removeEncryption = (targetFor?: TargetFor) =>
-    replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
+  async function removeEncryption(targetFor?: TargetFor) {
+    // La clé des partages deviendrait lisible, et avec elle les notes des autres personnes.
+    if (shares.value.length) throw new Error('Partages à quitter avant')
+    await replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
+  }
 
   /**
    * Fait passer les notes d'ici dans un coffre qui existe déjà ailleurs, avec sa clé et sa phrase
@@ -778,10 +878,13 @@ export const useVaultStore = defineStore('vault', () => {
     notes,
     trash,
     notebooks,
+    shares,
     tags,
     note,
     notebook,
     picture,
+    share,
+    shareOf,
     addNote,
     updateNote,
     purge,
@@ -790,6 +893,12 @@ export const useVaultStore = defineStore('vault', () => {
     removeNotebook,
     renameTag,
     addPicture,
+    addShare,
+    removeShare,
+    shareNote,
+    unshareNote,
+    sharedItems,
+    takeShared,
     pastVersions,
     importItems,
     content,

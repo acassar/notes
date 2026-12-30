@@ -26,6 +26,10 @@ const ERASING = '.efface'
 const FINGERPRINT = /^[0-9a-f]{64}$/
 /** Fichier vide : le lien de ce coffre avait été masqué, et doit rester inconnu de qui l'héberge. */
 const MASKED = 'masque'
+/** Marque un coffre partagé, créé depuis l'app. Contient l'empreinte du coffre qui l'a demandé. */
+const SHARED = 'partage'
+/** Chaque coffre peut prendre toute la place prévue : personne ne doit pouvoir remplir le disque. */
+export const SHARES_PER_VAULT = 10
 const FORMER_MAIN = 'Ancien coffre principal'
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -52,9 +56,11 @@ export interface GuestVault {
   saved: { bytes: number; at: Date } | null
   /** Pour changer son lien, il faut connaître l'actuel. */
   masked: boolean
+  /** Créé depuis l'app par un de ses membres. */
+  shared: boolean
 }
 
-export interface TrashedVault extends Omit<GuestVault, 'folder' | 'masked'> {
+export interface TrashedVault extends Omit<GuestVault, 'folder' | 'masked' | 'shared'> {
   id: string
   /** Quand il sera effacé pour de bon. */
   erasedOn: Date
@@ -104,7 +110,38 @@ export class GuestVaults {
   }
 
   /** Rend le jeton du nouveau coffre, qu'on ne pourra pas relire ensuite. */
-  async add(name: string) {
+  add(name: string) {
+    return this.create(name)
+  }
+
+  /** Vrai pour un coffre partagé : il n'est à personne, et ne peut pas en créer d'autres. */
+  isShared(id: string) {
+    return exists(join(this.folder, id, SHARED))
+  }
+
+  /**
+   * Un coffre partagé, demandé depuis l'app par le coffre `creator` (l'empreinte de son jeton). Le nom
+   * que lui donnent ses membres reste dans leurs coffres. Rend null si ce coffre en a déjà trop.
+   */
+  addShared(creator: string): Promise<string | null> {
+    return this.inTurn(async () => {
+      const vaults = await this.list()
+      const creators = await Promise.all(
+        vaults.map(({ folder }) =>
+          readFile(join(this.root, folder, SHARED), 'utf8').catch(() => ''),
+        ),
+      )
+      if (creators.filter((id) => id.trim() === creator).length >= SHARES_PER_VAULT) return null
+      const owner = vaults.find(({ folder }) => basename(folder) === creator)
+      const wanted = owner ? `Partage de ${owner.name}` : 'Partage'
+      const taken = new Set(vaults.map(({ name }) => name.toLowerCase()))
+      let free = wanted
+      for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${wanted} (${n})`
+      return this.create(free, creator)
+    })
+  }
+
+  private async create(name: string, sharedBy?: string) {
     const names = (await this.list()).map((vault) => vault.name.toLowerCase())
     if (names.includes(name.toLowerCase())) throw new Error(`Il y a déjà un coffre « ${name} ».`)
     const token = randomBytes(32).toString('hex')
@@ -114,6 +151,7 @@ export class GuestVaults {
     try {
       await mkdir(temporary, { recursive: true })
       await writeFile(join(temporary, 'nom'), `${name}\n`, { flush: true })
+      if (sharedBy) await writeFile(join(temporary, SHARED), `${sharedBy}\n`, { flush: true })
       await rename(temporary, path)
     } catch (error) {
       await rm(temporary, { recursive: true, force: true })
@@ -329,7 +367,7 @@ export class GuestVaults {
 
   private async describe(folder: string): Promise<GuestVault> {
     const path = join(this.root, folder)
-    const [name, file, masked] = await Promise.all([
+    const [name, file, masked, shared] = await Promise.all([
       readFile(join(path, 'nom'), 'utf8').catch(() => ''),
       stat(join(path, 'notes.coffre')).catch(() => null),
       stat(join(path, MASKED)).then(
@@ -339,12 +377,14 @@ export class GuestVaults {
           return !isMissing(error)
         },
       ),
+      exists(join(path, SHARED)),
     ])
     return {
       name: name.trim() || UNNAMED,
       folder,
       saved: file && { bytes: file.size, at: file.mtime },
       masked,
+      shared,
     }
   }
 }

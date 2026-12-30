@@ -10,9 +10,11 @@ import { askText, confirmAction } from '@/composables/useDialogs'
 import type { Note } from '@/model/items'
 import { fold, matches } from '@/model/text'
 import { usePreferencesStore } from '@/stores/preferences'
+import { useSharesStore } from '@/stores/shares'
 import { TRASH_DAYS, useVaultStore } from '@/stores/vault'
 
 const vault = useVaultStore()
+const shares = useSharesStore()
 const { values: preferences } = usePreferencesStore()
 const route = useRoute()
 const router = useRouter()
@@ -22,6 +24,9 @@ const drawer = ref(false)
 const openId = computed(() => (typeof route.query.note === 'string' ? route.query.note : undefined))
 const openNote = computed(() => vault.note(openId.value))
 const book = computed(() => vault.notebook(String(route.params.id ?? '')))
+const share = computed(() =>
+  route.name === 'share' ? vault.share(String(route.params.id)) : undefined,
+)
 const tag = computed(() => (route.name === 'tag' ? String(route.params.tag) : undefined))
 
 const heading = computed(() => {
@@ -29,6 +34,7 @@ const heading = computed(() => {
   if (route.name === 'trash') return 'Corbeille'
   if (route.name === 'tag') return `#${tag.value}`
   if (route.name === 'notebook') return book.value?.name ?? 'Carnet introuvable'
+  if (route.name === 'share') return share.value?.name ?? 'Partage quitté'
   return 'Toutes les notes'
 })
 
@@ -42,6 +48,7 @@ const shownBooks = computed(() => {
 
 function inSection(note: Note) {
   if (route.name === 'favorites') return note.favorite
+  if (route.name === 'share') return !!share.value && vault.shareOf(note)?.id === share.value.id
   if (route.name === 'tag') return note.tags.includes(tag.value!)
   if (route.name === 'notebook') return !!note.notebookId && shownBooks.value.has(note.notebookId)
   return true
@@ -64,6 +71,7 @@ const emptyText = computed(() => {
   if (search.value) return 'Aucune note ne contient ces mots.'
   if (route.name === 'trash') return 'La corbeille est vide.'
   if (route.name === 'favorites') return "Touche l'étoile d'une note pour la retrouver ici."
+  if (share.value) return 'Ouvre une de tes notes, puis son menu, pour la partager ici.'
   return 'Aucune note ici pour le moment.'
 })
 
@@ -81,6 +89,7 @@ async function newNote() {
     tags: tag.value ? [tag.value] : [],
     favorite: route.name === 'favorites',
   })
+  if (share.value) shares.share(created.id, share.value.id)
   search.value = ''
   const path = route.name === 'trash' ? '/notes' : route.path
   await router.push({ path, query: { note: created.id } })

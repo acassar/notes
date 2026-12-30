@@ -125,8 +125,15 @@ const stateOf = ({ saved }: Pick<GuestVault, 'saved'>) =>
     ? `${(saved.bytes / 1024 / 1024).toFixed(1)} Mo, modifié le ${saved.at.toLocaleDateString('fr')}`
     : 'encore vide'
 
+/** Ses membres n'ont pas de lien à recoller : en changer les couperait tous du partage. */
+const manageShared = ({ folder }: GuestVault) => `<details><summary>Gérer</summary>
+<p>Un coffre partagé, créé depuis l'app. Seuls ses membres peuvent lire ses notes et y inviter quelqu'un.</p>
+${act(folder, 'effacer', 'Effacer les anciennes versions')}
+${REMOVAL}${act(folder, 'supprimer', 'Supprimer le coffre…')}
+</details>`
+
 const describe = (vault: GuestVault) =>
-  `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}${manage(vault)}</li>`
+  `<li><strong>${escape(vault.name)}</strong> : ${stateOf(vault)}${vault.shared ? manageShared(vault) : manage(vault)}</li>`
 
 const describeTrashed = (
   vault: TrashedVault,

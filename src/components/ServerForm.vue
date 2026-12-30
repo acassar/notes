@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { looksLikeInvitation } from '@/sync/invitation'
 import type { ServerSettings } from '@/sync/serverProvider'
 
 const { busy = false } = defineProps<{ action: string; busy?: boolean }>()
 const emit = defineEmits<{ submit: [settings: ServerSettings] }>()
 const url = ref('')
 const token = ref('')
+const isInvitation = ref(false)
 
 /** Range le lien de connexion donné par le serveur, « adresse#jeton », dans les deux champs. */
 function splitLink() {
+  isInvitation.value = looksLikeInvitation(url.value)
+  if (isInvitation.value) return
   const [address, secret] = url.value.trim().split('#', 2)
   if (!secret) return
   url.value = address!
@@ -27,7 +31,9 @@ function onPaste(event: ClipboardEvent) {
   splitLink()
 }
 
-const submit = () => emit('submit', { url: url.value.trim(), token: token.value.trim() })
+function submit() {
+  if (!isInvitation.value) emit('submit', { url: url.value.trim(), token: token.value.trim() })
+}
 </script>
 
 <template>
@@ -56,6 +62,10 @@ const submit = () => emit('submit', { url: url.value.trim(), token: token.value.
         autocomplete="off"
       />
     </label>
+    <p v-if="isInvitation" class="problem" role="alert">
+      C'est une invitation à un partage. Ouvre-la dans ton navigateur, ou, une fois ton propre
+      coffre ouvert, colle-la dans Réglages, « Rejoindre un partage ».
+    </p>
     <label class="field">
       Jeton d'accès
       <input v-model="token" type="password" required autocomplete="off" />

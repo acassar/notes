@@ -4,6 +4,7 @@ import { ArrowLeft } from '@lucide/vue'
 import PlaceBadge from '@/components/PlaceBadge.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
+import SharesPanel from '@/components/SharesPanel.vue'
 import ServerForm from '@/components/ServerForm.vue'
 import { askText, confirmAction } from '@/composables/useDialogs'
 import { showToast } from '@/composables/useToast'
@@ -347,6 +348,11 @@ function cancelEncryption() {
 }
 
 async function removeEncryption() {
+  if (vault.shares.length) {
+    problem.value =
+      "Quitte d'abord tes partages : sans chiffrement, leur clé et les notes des autres deviendraient lisibles."
+    return
+  }
   const sure = await confirmAction({
     title: 'Ne plus chiffrer tes notes ?',
     message: sync.kind
@@ -485,6 +491,10 @@ async function erase() {
           <button v-else class="button" @click="choosingServer = true">Brancher un serveur</button>
         </div>
       </template>
+    </section>
+
+    <section>
+      <SharesPanel />
     </section>
 
     <section>

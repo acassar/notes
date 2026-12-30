@@ -70,6 +70,23 @@ L'app s'en aperçoit et propose de le réécrire depuis un appareil, chacun ayan
 
 Installer l'app évite que le navigateur redemande l'accès au fichier à chaque lancement.
 
+## Partager des notes
+
+Dans Réglages, « Créer un partage », puis « Inviter » : la personne ouvre le lien, ou scanne le code, et
+c'est tout. Ensuite, le menu d'une note permet de la partager. Elle reste dans le coffre de chacun, parmi ses
+autres notes, avec une étiquette.
+
+- Il faut un serveur que tout le monde peut joindre, et un coffre personnel chiffré. Le coffre personnel, lui,
+  peut être n'importe où.
+- Seuls le titre, le texte et les images sont partagés. Chacun a ses carnets, tags, favoris et épingles.
+- **Ne plus partager** retire la note du partage pour tout le monde. Chacun garde la sienne, telle qu'il l'a.
+- **Supprimer** une note partagée ne la supprime que chez soi. Elle n'y revient pas.
+- **Quitter** un partage laisse ses notes dans son coffre, à part. Les autres ne perdent rien.
+- Tous les membres ont les mêmes droits. Personne ne peut en exclure un autre : il faut créer un nouveau
+  partage sans lui. Ce qu'il a déjà reçu lui reste.
+- Si plus aucun membre n'a son coffre personnel, le partage est perdu.
+- On n'écrit pas à deux en direct : les changements arrivent à la synchro, chaque minute au plus.
+
 ## Comment ça marche
 
 ```
@@ -97,12 +114,22 @@ server/      serveur de synchro, sans dépendance, lancé tel quel par Node
   alors rouvrir les notes.
 - **Ce qui reste visible** d'un coffre chiffré. Dans le fichier : l'identifiant du coffre et de ceux qui l'ont
   rejoint, les réglages d'Argon2id, la taille. Sur l'appareil, en plus : le nombre d'éléments, leurs tailles,
-  lesquels attendent la synchro, et la date de la dernière.
+  lesquels attendent la synchro, et la date de la dernière. Sur le serveur : quel coffre a créé quel
+  partage, et depuis quelles adresses un coffre partagé est lu.
 - **Fusion.** Chaque élément compte ses modifications par appareil. Si deux appareils ont changé la
   même note sans se voir, la plus récente garde sa place et l'autre devient une « copie en conflit ».
 - **Un autre coffre au branchement.** Si le fichier ou le serveur choisi dans les réglages contient
   déjà d'autres notes, l'app propose de réunir les deux, avec la phrase secrète du coffre trouvé. Les
   notes de l'appareil sont rechiffrées avec sa clé, puis la synchro habituelle fait la fusion.
+- **Partage.** Un coffre partagé est un coffre ordinaire du serveur, sans phrase secrète. Ses accès (adresse,
+  jeton, clé de secours) sont un élément du coffre personnel de chaque membre : tous ses appareils les
+  retrouvent. Une note partagée a un second compteur de modifications, pour son titre et son texte
+  (`src/model/merge.ts`), et `src/model/sharing.ts` la recopie d'un coffre à l'autre.
+- **Invitation.** Le lien contient une clé et un code. Le code permet de prendre, une seule fois et dans les
+  24 heures, les accès du partage que le serveur garde chiffrés avec cette clé. Le navigateur n'envoie jamais
+  la clé.
+- **Version du coffre.** Un coffre personnel qui a des partages passe au format 3, qu'une app plus ancienne
+  refuse au lieu de le fusionner de travers. Il suffit de la rouvrir pour qu'elle se mette à jour.
 - **Serveur éteint ou disque absent.** Tout reste enregistré ici. L'app affiche « En attente », le
   nombre de notes à envoyer et la date de la dernière synchro, même après une fermeture. Elle
   réessaie chaque minute tant qu'elle est à l'écran.

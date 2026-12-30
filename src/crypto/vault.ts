@@ -192,16 +192,28 @@ export async function changePassphrase(
   }
 }
 
-/** Phrase oubliée : la clé de secours ouvre le coffre et impose une nouvelle phrase. */
-export async function recoverVault(header: EncryptedHeader, typedKey: string, next: string) {
+async function masterFromRecovery(header: EncryptedHeader, typedKey: string) {
   const normalized = normalizeRecoveryKey(typedKey)
   if (!normalized) throw new WrongSecretError()
   const recovery = await keyFromRecovery(normalized, header.vaultId)
-  const master = await unwrap(
-    recovery,
-    fromBase64(header.recoveryWrappedKey),
-    `${header.vaultId}/secours`,
-  )
+  return unwrap(recovery, fromBase64(header.recoveryWrappedKey), `${header.vaultId}/secours`)
+}
+
+/** Un coffre partagé n'a pas de phrase à retenir : l'invitation contient sa clé de secours. */
+export async function createSharedVault() {
+  const { header, key, recoveryKey } = await createVault(toBase64(randomBytes(32)))
+  return { header, key, secret: recoveryKey }
+}
+
+export const openSharedVault = async (header: EncryptedHeader, secret: string) =>
+  importAes(await masterFromRecovery(header, secret))
+
+/** Chiffre les accès d'un partage le temps d'une invitation ; `secret` ne va jamais au serveur. */
+export const invitationKey = (secret: Bytes) => keyFromSecret(secret, '', 'notes/invitation')
+
+/** Phrase oubliée : la clé de secours ouvre le coffre et impose une nouvelle phrase. */
+export async function recoverVault(header: EncryptedHeader, typedKey: string, next: string) {
+  const master = await masterFromRecovery(header, typedKey)
   const wrapped = await wrapWithPassphrase(master, next, header.vaultId)
   return { header: { ...header, updatedAt: Date.now(), ...wrapped }, key: await importAes(master) }
 }

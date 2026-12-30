@@ -41,13 +41,37 @@ La vérification et l'écriture doivent être **atomiques** (transaction, ou ver
 empêche deux appareils de s'écraser. L'ETag doit être fort, par exemple le SHA-256 du bloc entre
 guillemets. Attention aux proxys qui compressent : ils peuvent l'affaiblir en `W/"…"`.
 
+### `POST`, créer un coffre partagé
+
+Facultatif : sans lui, tout marche sauf la création de partages. Le jeton est celui d'un coffre ordinaire,
+le corps est vide.
+
+- Accepté : `201`, avec dans le corps le jeton d'un nouveau coffre vide, à la même adresse.
+- Refusé : `409` si ce coffre en a déjà créé trop (dix sur le serveur fourni), ou est lui-même partagé.
+- Pas géré : `405`.
+
+Le serveur n'apprend ni le nom du partage, ni ses membres.
+
+### `<adresse>/invitations`
+
+Fait passer les accès d'un partage à une nouvelle personne, sans que le serveur puisse les lire.
+
+| Requête                                  | Réponse                                          |
+| ---------------------------------------- | ------------------------------------------------ |
+| `POST`, jeton du coffre partagé, un bloc | `201`, avec dans le corps un code à usage unique |
+| `DELETE`, le code à la place du jeton    | `200` et le bloc, aussitôt oublié ; sinon `404`  |
+
+`403` si le coffre n'est pas partagé, `413` au-delà de 4 Ko. Le code expire au bout de 24 heures. Prendre
+le bloc et l'oublier doit être **atomique**. Il est chiffré par l'app avec une clé qui n'est que dans le lien
+d'invitation, après le « # ».
+
 ## CORS
 
 Nécessaire si le serveur n'est pas à la même origine que l'app, y compris sur les réponses d'erreur :
 
 ```
 Access-Control-Allow-Origin: https://<adresse de l'app>
-Access-Control-Allow-Methods: GET, PUT
+Access-Control-Allow-Methods: GET, PUT, POST, DELETE
 Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, If-None-Match
 Access-Control-Expose-Headers: ETag
 ```

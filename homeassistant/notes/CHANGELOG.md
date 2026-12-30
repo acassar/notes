@@ -1,5 +1,10 @@
 # Versions
 
+## 1.4.0
+
+- Partager des notes à plusieurs : l'app crée elle-même le coffre partagé sur le serveur, et invite
+  quelqu'un par un lien qui ne sert qu'une fois. Mets aussi l'app à jour.
+
 ## 1.3.1
 
 - Une coupure pendant la suppression de ton coffre ne peut plus faire perdre ses anciennes versions.

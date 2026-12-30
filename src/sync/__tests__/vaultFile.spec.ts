@@ -49,3 +49,17 @@ describe('coffre sans chiffrement', () => {
     await expect(encodeVault(undefined as never, { header, items })).rejects.toThrow(TypeError)
   })
 })
+
+describe('coffre avec des partages', () => {
+  it('change de version, pour qu’une app plus ancienne le refuse au lieu de mal le fusionner', async () => {
+    const { header, key } = await createVault('une phrase')
+    const versionOf = (bytes: Uint8Array<ArrayBuffer>) =>
+      JSON.parse(fromUtf8(bytes.subarray(0, bytes.indexOf(10)))).version
+    expect(versionOf(await encodeVault(key, { header, items }))).toBe(1)
+    const share = { id: 'p', versions: { pa: 1 }, updatedAt: 1, stopped: true as const }
+    const linked = [{ id: 'n', type: 'deleted' as const, versions: { a: 1 }, updatedAt: 1, share }]
+    const bytes = await encodeVault(key, { header, items: linked })
+    expect(versionOf(bytes)).toBe(3)
+    expect(await decodeVault(key, bytes)).toEqual({ header, items: linked })
+  })
+})

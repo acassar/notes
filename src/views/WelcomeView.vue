@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, useTemplateRef } from 'vue'
+import { useRoute } from 'vue-router'
 import { ArrowLeft, ChevronRight } from '@lucide/vue'
 import NewPassphrase from '@/components/NewPassphrase.vue'
 import RecoveryKey from '@/components/RecoveryKey.vue'
@@ -27,6 +28,7 @@ type Step =
 
 const vault = useVaultStore()
 const sync = useSyncStore()
+const route = useRoute()
 const step = ref<Step>('start')
 const busy = ref(false)
 const problem = ref('')
@@ -199,6 +201,10 @@ async function openFound() {
           <h1>Où veux-tu garder tes notes ?</h1>
           <p>Tu pourras changer d'avis dans les réglages, sans rien perdre.</p>
         </div>
+        <p v-if="route.name === 'join'" role="note">
+          Tu as reçu une invitation à un partage. Choisis d'abord où garder tes propres notes,
+          chiffrées : l'invitation s'ouvrira juste après.
+        </p>
         <ul class="places">
           <li v-for="(place, id) in PLACES" :key="id">
             <button :data-place="id" @click="choose(id)">

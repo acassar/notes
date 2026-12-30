@@ -57,6 +57,13 @@ docker compose exec sync node server/coffres.ts liste
 Pour en retirer un, avec ses notes et son historique, supprime le dossier indiqué. C'est définitif, et
 son lien cesse aussitôt de marcher : `docker compose exec sync rm -r /data/<dossier>`.
 
+## Partager des notes
+
+Rien à faire sur le serveur : dans l'app, Réglages, « Créer un partage », puis « Inviter ». Le coffre
+partagé apparaît ensuite dans la liste sous le nom « Partage » ou « Partage de Camille ». Le serveur ne
+connaît ni son vrai nom, ni son contenu. Chaque coffre peut en créer dix, avec pour chacun les mêmes
+limites de place. Une invitation vaut 24 heures, et un redémarrage du serveur l'annule.
+
 ## Ensuite
 
 Ces commandes se lancent depuis `~/notes-serveur`.

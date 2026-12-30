@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core'
+import type { EncryptedHeader } from '@/crypto/vault'
 
 /** Compteur de modifications par appareil : dit laquelle de deux versions descend de l'autre. */
 export type Versions = Record<string, number>
@@ -7,6 +8,19 @@ interface ItemBase {
   id: string
   versions: Versions
   updatedAt: number
+}
+
+/** Le lien d'une note avec un partage. Il n'existe que dans les coffres personnels. */
+export interface NoteShare {
+  /** Identifiant du partage, le même que celui de l'élément `Share`. */
+  id: string
+  /** Compte à part les modifications du titre et du texte, seules vues par les autres personnes. */
+  versions: Versions
+  updatedAt: number
+  /** Le partage de cette note a pris fin : chacun garde la sienne, et elles ne se suivent plus. */
+  stopped?: true
+  /** La personne a quitté le partage : sa note est à part, sans rien changer pour les autres. */
+  left?: true
 }
 
 export interface Note extends ItemBase {
@@ -19,6 +33,7 @@ export interface Note extends ItemBase {
   favorite: boolean
   createdAt: number
   trashedAt: number | null
+  share?: NoteShare
 }
 
 export interface Notebook extends ItemBase {
@@ -37,8 +52,21 @@ export interface Picture extends ItemBase {
 /** Trace d'une suppression définitive, pour qu'elle se propage aux autres appareils. */
 export interface Deleted extends ItemBase {
   type: 'deleted'
+  /** Fin de partage peut-être pas encore envoyée : elle doit partir même sans la note. */
+  share?: NoteShare
 }
 
-export type Item = Note | Notebook | Picture | Deleted
+/** De quoi ouvrir un coffre partagé, retrouvé ainsi par tous les appareils de la personne. */
+export interface Share extends ItemBase {
+  type: 'share'
+  name: string
+  url: string
+  token: string
+  /** La clé de secours du coffre partagé : elle l'ouvre sans phrase à retenir. */
+  secret: string
+  header: EncryptedHeader
+}
+
+export type Item = Note | Notebook | Picture | Deleted | Share
 
 export const EMPTY_DOC: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] }
