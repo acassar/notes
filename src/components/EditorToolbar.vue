@@ -18,6 +18,7 @@ import {
   SquareCode,
   Strikethrough,
   Table,
+  Underline,
   Undo2,
 } from '@lucide/vue'
 import { askText } from '@/composables/useDialogs'
@@ -48,6 +49,12 @@ const tools = computed(() => [
     label: 'Italique',
     on: editor.isActive('italic'),
     run: () => chain().toggleItalic().run(),
+  },
+  {
+    icon: Underline,
+    label: 'Souligné',
+    on: editor.isActive('underline'),
+    run: () => chain().toggleUnderline().run(),
   },
   {
     icon: Strikethrough,

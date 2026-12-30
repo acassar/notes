@@ -51,6 +51,24 @@ describe('markdown', () => {
     expect(markdownToNote('x.md', written)).toEqual(first)
   })
 
+  it('garde le texte souligné, que le Markdown écrit en HTML', () => {
+    const source = 'Un <u>mot **important**</u> ici.'
+    const first = markdownToNote('x.md', source)
+    expect(first.doc.content?.[0]?.content).toEqual([
+      { type: 'text', text: 'Un ' },
+      { type: 'text', text: 'mot ', marks: [{ type: 'underline' }] },
+      {
+        type: 'text',
+        text: 'important',
+        marks: expect.arrayContaining([{ type: 'underline' }, { type: 'bold' }]),
+      },
+      { type: 'text', text: ' ici.' },
+    ])
+    const written = noteToMarkdown(note(first), () => undefined)
+    expect(written).toContain('<u>')
+    expect(markdownToNote('x.md', written).doc).toEqual(first.doc)
+  })
+
   it('prend le nom du fichier sans titre, et garde le texte autour des images', () => {
     const { title, doc } = markdownToNote('Mon idée.md', 'avant ![chat](chat.png) après')
     expect(title).toBe('Mon idée')
