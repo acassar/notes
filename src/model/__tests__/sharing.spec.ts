@@ -242,6 +242,24 @@ describe('partage', () => {
     expect(b.text('n')).toBe(a.text('n'))
   })
 
+  it('écrire après avoir quitté l’emporte sur un appareil qui ne le savait pas', () => {
+    const { shared, b } = pair()
+    const own = new Remote()
+    const phone = new Device('p')
+    b.syncOwn(own)
+    phone.syncOwn(own)
+    b.leave()
+    b.edit('n', 'réécrit pour moi')
+    phone.set('n', { pinned: true })
+    for (const device of [b, phone, b]) device.syncOwn(own)
+    phone.syncShare(shared)
+    for (const device of [b, phone]) {
+      expect(device.texts()).toHaveLength(1)
+      expect(device.text('n')).toContain('réécrit pour moi')
+      expect(device.note('n')).toMatchObject({ pinned: true, share: { left: true } })
+    }
+  })
+
   it('arrêter puis partager de nouveau avant la synchro garde le dernier texte', () => {
     const { shared, a, b } = pair()
     a.edit('n', 'bonjour, puis la suite')

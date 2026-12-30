@@ -21,6 +21,8 @@ export interface NoteShare {
   stopped?: true
   /** La personne a quitté le partage : sa note est à part, sans rien changer pour les autres. */
   left?: true
+  /** Combien de fois elle est revenue dans le partage : dit si un retour a eu lieu après un départ. */
+  returns?: number
 }
 
 export interface Note extends ItemBase {

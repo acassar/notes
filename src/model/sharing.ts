@@ -76,7 +76,8 @@ export function incoming(shareId: string, mine: Items, known: Items, deviceId: s
     // Supprimée ici pour de bon : elle ne revient pas, même si les autres la gardent.
     // Sans lien : partagée depuis un autre appareil de la personne, dont la synchro l'apportera.
     if (ours.type !== 'note' || ours.share?.id !== shareId) continue
-    const { left } = ours.share
+    const { left, returns = 0 } = ours.share
+    if (left || returns) share.returns = left ? returns + 1 : returns
     if (!left && compareVersions(ours.share.versions, versions) !== 'older') continue
     if (theirs.type === 'deleted') {
       if (isActive(ours)) changed.set(id, { ...ours, share: { ...share, stopped: true } })
@@ -122,14 +123,14 @@ export function incoming(shareId: string, mine: Items, known: Items, deviceId: s
 
 /** Le lien à donner à une note qu'on partage. `there` : ce que le partage contient à sa place. */
 export function newLink(shareId: string, note: Note, there: Item | undefined, deviceId: string) {
-  const updatedAt = Date.now()
-  const before = note.share?.id === shareId ? note.share.versions : {}
+  const { versions: before = {}, returns } = note.share?.id === shareId ? note.share : {}
+  const link = { id: shareId, updatedAt: Date.now(), ...(returns && { returns }) }
   // Déjà partagée depuis ailleurs : `incoming` en prendra le texte, et gardera celui d'ici à côté.
   // Sauf si le partage a seulement du retard : la fin décidée ici n'était pas encore partie.
   if (there?.type === 'note' && compareVersions(before, there.versions) !== 'newer')
-    return { id: shareId, versions: there.versions, updatedAt, left: true } satisfies NoteShare
+    return { ...link, versions: there.versions, left: true } satisfies NoteShare
   const versions = above(joinVersions(before, there?.versions ?? {}), sharedCounter(deviceId))
-  return { id: shareId, versions, updatedAt } satisfies NoteShare
+  return { ...link, versions } satisfies NoteShare
 }
 
 /**
@@ -142,8 +143,8 @@ export const setApart = (shareId: string, mine: Items, there: readonly Item[]): 
   return [...mine.values()].flatMap((note) => {
     if (note.type !== 'note') return []
     if (note.share ? note.share.id !== shareId || note.share.left : !known.has(note.id)) return []
-    const { versions = {}, updatedAt = 0 } = note.share ?? {}
-    return [{ ...note, share: { id: shareId, versions, updatedAt, left: true as const } }]
+    const share = note.share ?? { id: shareId, versions: {}, updatedAt: 0 }
+    return [{ ...note, share: { ...share, left: true as const } }]
   })
 }
 

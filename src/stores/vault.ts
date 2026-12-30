@@ -119,6 +119,8 @@ export const useVaultStore = defineStore('vault', () => {
   let key: VaultKey | undefined
   let deviceId = ''
   let previousVaults: PreviousVault[] = []
+  /** Le chiffrement est en train d'être enlevé : ce qui s'ajoute sera lisible. */
+  let decrypting = false
   const beforeRead = new Set<() => void>()
   const beforeLock = new Set<() => Promise<void> | void>()
   const lastSnapshot = new Map<string, number>()
@@ -374,7 +376,7 @@ export const useVaultStore = defineStore('vault', () => {
     added: Pick<Share, 'name' | 'url' | 'token' | 'secret' | 'header'>,
     there: readonly Item[] = [],
   ) {
-    if (!encrypted.value) throw new Error('Un partage demande un coffre chiffré')
+    if (!encrypted.value || decrypting) throw new Error('Un partage demande un coffre chiffré')
     flushEditors()
     const id = added.header.vaultId
     commit(...setApart(id, items, there).map((n) => ({ ...n, ...bump(n) })), {
@@ -485,7 +487,10 @@ export const useVaultStore = defineStore('vault', () => {
   function importItems(imported: Item[]) {
     flushEditors()
     // Sans chiffrement, la clé d'un partage serait lisible.
-    const { changed } = mergeItems(items, encrypted.value ? imported : withoutSharing(imported))
+    const { changed } = mergeItems(
+      items,
+      encrypted.value && !decrypting ? imported : withoutSharing(imported),
+    )
     if (!changed.length) return 0
     applyRemote(changed, changed)
     revision.value++
@@ -706,7 +711,12 @@ export const useVaultStore = defineStore('vault', () => {
   async function removeEncryption(targetFor?: TargetFor) {
     // La clé des partages deviendrait lisible, et avec elle les notes des autres personnes.
     if (shares.value.length) throw new Error('Partages à quitter avant')
-    await replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
+    decrypting = true
+    try {
+      await replaceWith(createPlainHeader(), NO_ENCRYPTION, targetFor)
+    } finally {
+      decrypting = false
+    }
   }
 
   /**

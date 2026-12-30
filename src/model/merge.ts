@@ -132,12 +132,16 @@ function combineNotes(ours: Note, theirs: Note): Combined {
     const order = compareVersions(ours.share.versions, theirs.share.versions)
     if (order !== 'same' && (isActive(ours) || isActive(theirs)))
       return combineParts(ours, theirs, order)
-    // Revenue dans le partage d'un côté seulement : la remettre à part ferait recommencer sans fin.
+    // Un côté la croit partagée, l'autre à part. Revenue depuis : la remettre à part ferait
+    // recommencer sans fin. Sinon, ce côté n'a pas encore vu le départ.
     if (
       isActive(ours) !== isActive(theirs) &&
       compareVersions(ours.versions, theirs.versions) === 'diverged'
-    )
-      return combineParts(ours, theirs, isActive(ours) ? 'newer' : 'older')
+    ) {
+      const [shared, apart] = isActive(ours) ? [ours, theirs] : [theirs, ours]
+      const newest = (shared.share.returns ?? 0) > (apart.share.returns ?? 0) ? shared : apart
+      return combineParts(ours, theirs, newest === ours ? 'newer' : 'older')
+    }
     // Le partage est fini des deux côtés : le texte est redevenu personnel.
     // À sa fin, un des appareils de la personne n'avait peut-être pas reçu le dernier texte.
     const uneven =
@@ -182,6 +186,7 @@ function combineParts(ours: Note, theirs: Note, order: Exclude<Order, 'same'>): 
   let rest = own === 'older' ? theirs : ours
   if (own === 'diverged') [rest] = pickWinner(ours, theirs) as [Note, Note]
   const { share: _, ...restOnly } = rest
+  const returns = Math.max(ours.share?.returns ?? 0, theirs.share?.returns ?? 0)
   const item: Note = {
     ...restOnly,
     title: text.title,
@@ -191,6 +196,7 @@ function combineParts(ours: Note, theirs: Note, order: Exclude<Order, 'same'>): 
     share: {
       ...text.share!,
       versions: joinVersions(ours.share?.versions ?? {}, theirs.share?.versions ?? {}),
+      ...(returns && { returns }),
     },
   }
   // Un texte hors partage n'est compté que par le vecteur de la note : il faut le regarder aussi.
